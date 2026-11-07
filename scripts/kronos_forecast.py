@@ -4,8 +4,13 @@
 Run with the Python inside the Kronos venv (created by install-kronos.sh):
 
     ~/Kronos/.venv/bin/python scripts/kronos_forecast.py BTC-USD
-    ~/Kronos/.venv/bin/python scripts/kronos_forecast.py AAPL --interval 1d --pred-len 10
+    ~/Kronos/.venv/bin/python scripts/kronos_forecast.py GC=F                 # gold futures, hourly
+    ~/Kronos/.venv/bin/python scripts/kronos_forecast.py GC=F --interval 1d --pred-len 10
     ~/Kronos/.venv/bin/python scripts/kronos_forecast.py BTC-USD --backtest
+
+Gold: Yahoo has no spot XAUUSD, so use COMEX futures GC=F (trades Sunday
+18:00 to Friday 17:00 New York time) or the GLD ETF (US market hours only).
+GC=F is the front-month contract, so it jumps a little when the contract rolls.
 
 Kronos is a sampling model: each run draws --paths possible futures. The
 forecast is their median, and the band is the 10th-90th percentile range.
@@ -70,28 +75,48 @@ def fetch_yahoo(symbol: str, interval: str, period: str) -> tuple[pd.DataFrame, 
     df = df.dropna(subset=PRICE_COLS).reset_index(drop=True)
     df["volume"] = df["volume"].fillna(0.0)
 
+    # Drop a final stub candle at a time of day that never occurs otherwise
+    # (Yahoo appends a 16:00 closing tick to the latest day of hourly stock data).
+    if interval != "1d" and interval != "1wk" and len(df) > 1:
+        last_time = df["timestamps"].iloc[-1].time()
+        if last_time not in set(df["timestamps"].iloc[:-1].dt.time):
+            df = df.iloc[:-1]
+
     # Drop the still-forming candle, if any.
-    now_local = pd.Timestamp.now(tz=tz).tz_localize(None)
-    if len(df) and df["timestamps"].iloc[-1] + INTERVAL_DELTA[interval] > now_local:
-        df = df.iloc[:-1]
+    now = pd.Timestamp.now(tz=tz).tz_localize(None)
+    if len(df):
+        last = df["timestamps"].iloc[-1]
+        if interval == "1d":
+            # Daily candles are stamped at the session open (09:30 for US stocks), so
+            # "last + 1 day > now" would wrongly drop a finished Friday candle on Saturday.
+            session = result["meta"].get("currentTradingPeriod", {}).get("regular", {})
+            start = pd.Timestamp(session.get("start", 0), unit="s", tz="UTC").tz_convert(tz).tz_localize(None)
+            end = pd.Timestamp(session.get("end", 0), unit="s", tz="UTC").tz_convert(tz).tz_localize(None)
+            forming = now < end and last >= start - pd.Timedelta(hours=12)
+        else:
+            forming = last + INTERVAL_DELTA[interval] > now
+        if forming:
+            df = df.iloc[:-1]
     return df, tz
 
 
 def future_timestamps(history: pd.Series, n: int, interval: str) -> pd.Series:
-    """Next n candle times, only on weekdays and times of day seen in the history.
+    """Next n candle times, only at (weekday, time of day) slots the market regularly trades.
 
-    That skips nights and weekends for stocks while keeping 24/7 for crypto.
+    That skips nights and weekends for stocks, follows the Sunday-evening to
+    Friday-afternoon week of futures like gold (GC=F), and keeps 24/7 for crypto.
     Exchange holidays are not known, so a forecast may land on one.
     """
     step = INTERVAL_DELTA[interval]
-    weekdays = set(history.dt.weekday)
-    times = set(history.dt.time)
+    slot_counts = pd.Series(list(zip(history.dt.weekday, history.dt.time))).value_counts()
+    # Ignore slots seen only occasionally (daylight-saving shifts, odd extra candles).
+    slots = set(slot_counts[slot_counts >= 0.25 * slot_counts.max()].index)
     out, t = [], history.iloc[-1]
     for _ in range(n * 500):
         t = t + step
         if interval in ("1d", "1wk"):
             t = t.normalize() + (history.iloc[-1] - history.iloc[-1].normalize())
-        if t.weekday() in weekdays and t.time() in times:
+        if (t.weekday(), t.time()) in slots:
             out.append(t)
             if len(out) == n:
                 return pd.Series(out)
