@@ -89,15 +89,13 @@ if [ "${RUN_TESTS}" -eq 1 ]; then
 fi
 
 cat <<EOF
-[install-kronos] Done. To use Kronos:
+[install-kronos] Done. Forecast a ticker with Yahoo Finance data:
 
-  cd ${KRONOS_DIR}
-  source .venv/bin/activate
-  export HF_HUB_DISABLE_XET=1
+  ${VENV_DIR}/bin/python scripts/kronos_forecast.py BTC-USD --backtest
+  ${VENV_DIR}/bin/python scripts/kronos_forecast.py BTC-USD
 
-  python -c "from model import Kronos, KronosTokenizer, KronosPredictor
-tok = KronosTokenizer.from_pretrained('NeoQuasar/Kronos-Tokenizer-base')
-m = Kronos.from_pretrained('NeoQuasar/Kronos-small')
-p = KronosPredictor(m, tok, max_context=512)
-print('ready')"
+Or use Kronos from your own Python code:
+
+  cd ${KRONOS_DIR} && source .venv/bin/activate && export HF_HUB_DISABLE_XET=1
+  python -c "from model import Kronos, KronosTokenizer, KronosPredictor"
 EOF
