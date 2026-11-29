@@ -1,0 +1,201 @@
+//@version=5
+// Setup alerts: ICT 4-step model and the 8:30 New York opening-range breakout.
+// Same rules as research/strategy-lab (ict() and orb()), drawn on the chart and
+// sent as TradingView alerts the moment a 5-minute bar closes with a setup.
+// Use it on a 5-minute chart (XAUUSD, forex pairs or index futures), then
+// create ONE alert: Condition "Setup alerts" -> "Any alert() function call".
+//
+// Tested record (research/strategy-lab/RESULTS.md, costs included):
+//   gold, Feb 2025 - Oct 2026: ICT 2R 37% won, -0.04R a trade;
+//                              ORB 8:30 30m 1R 51% won, +0.01R a trade.
+// These are rules, not predictions and not advice.
+indicator("Setup alerts: ICT 4-step + ORB 8:30", shorttitle = "Setup alerts", overlay = true,
+          max_labels_count = 200)
+
+// ---------------------------------------------------------------- inputs
+TZ        = "America/New_York"
+useORB    = input.bool(true, "ORB 8:30 alerts")
+orbLen    = input.int(30, "ORB range minutes", options = [15, 30])
+useICT    = input.bool(true, "ICT 4-step alerts")
+rr        = input.float(2.0, "Target (R multiple)", minval = 0.5, step = 0.5)
+ictWindow = input.session("0200-1200", "ICT hunting hours (New York time)")
+maxWait   = input.int(24, "Bars to wait for each ICT step", minval = 3)
+
+inSess(s) => not na(time(timeframe.period, s, TZ))
+fmt(x) => str.tostring(x, format.mintick)
+
+newDay = ta.change(time("D")) != 0
+
+// ---------------------------------------------------------------- ORB 8:30
+inRange    = inSess(orbLen == 15 ? "0830-0845" : "0830-0900")
+afterRange = inSess(orbLen == 15 ? "0845-1200" : "0900-1200")
+
+var float orbHi   = na
+var float orbLo   = na
+var bool  orbDone = false
+if inRange and not inRange[1]
+    orbHi   := high
+    orbLo   := low
+    orbDone := false
+else if inRange
+    orbHi := math.max(orbHi, high)
+    orbLo := math.min(orbLo, low)
+
+orbBuy  = useORB and afterRange and not orbDone and not na(orbHi) and close > orbHi
+orbSell = useORB and afterRange and not orbDone and not na(orbLo) and close < orbLo
+if orbBuy or orbSell
+    orbDone := true
+    entry = close
+    stop  = orbBuy ? orbLo : orbHi
+    risk  = math.abs(entry - stop)
+    tgt   = orbBuy ? entry + rr * risk : entry - rr * risk
+    alert((orbBuy ? "ORB BUY " : "ORB SELL ") + syminfo.ticker + " @ " + fmt(entry) +
+          " | stop " + fmt(stop) + " | target " + fmt(tgt), alert.freq_once_per_bar_close)
+    label.new(bar_index, orbBuy ? low : high, orbBuy ? "ORB BUY" : "ORB SELL",
+              style = orbBuy ? label.style_label_up : label.style_label_down,
+              color = orbBuy ? color.green : color.red, textcolor = color.white, size = size.small)
+
+plot(inRange or afterRange ? orbHi : na, "ORB high", color.teal, style = plot.style_linebr)
+plot(inRange or afterRange ? orbLo : na, "ORB low", color.teal, style = plot.style_linebr)
+
+// ---------------------------------------------------------------- ICT 4-step
+// 1. liquidity: yesterday's high/low and the Asia range (19:00-24:00 New York)
+// 2. sweep: a bar trades beyond a pool the previous bar had not reached
+// 3. CISD: a bar closes beyond the last 3 bars' high (low), then the latest
+//    opposite fair value gap before it must be closed through (inverted)
+// 4. entry: price taps the inverted gap and the bar closes back out of it
+pdh = request.security(syminfo.tickerid, "D", high[1], lookahead = barmerge.lookahead_on)
+pdl = request.security(syminfo.tickerid, "D", low[1], lookahead = barmerge.lookahead_on)
+
+inAsia = inSess("1900-2359")
+var float asiaHi = na
+var float asiaLo = na
+if inAsia and not inAsia[1]
+    asiaHi := high
+    asiaLo := low
+else if inAsia
+    asiaHi := math.max(asiaHi, high)
+    asiaLo := math.min(asiaLo, low)
+
+hunting = inSess(ictWindow)
+hh3 = ta.highest(high, 3)[1]
+ll3 = ta.lowest(low, 3)[1]
+
+var int   bState = 0    // buy side: 0 waiting, 1 swept, 2 CISD done
+var int   bBar   = 0
+var float bExt   = na
+var float bTop   = na
+var bool  bInv   = false
+var bool  bDone  = false
+var int   sState = 0    // sell side, mirrored
+var int   sBar   = 0
+var float sExt   = na
+var float sBot   = na
+var bool  sInv   = false
+var bool  sDone  = false
+
+if newDay
+    bState := 0
+    sState := 0
+    bDone  := false
+    sDone  := false
+
+ictBuy  = false
+ictSell = false
+float ictEntry = na
+float ictStop  = na
+
+if useICT
+    sweptLow  = (low < pdl and low[1] >= pdl) or (not na(asiaLo) and low < asiaLo and low[1] >= asiaLo)
+    sweptHigh = (high > pdh and high[1] <= pdh) or (not na(asiaHi) and high > asiaHi and high[1] <= asiaHi)
+
+    // buy side: sweep of a low, bullish CISD, bearish FVG inverted, tap from above
+    if bState == 0 and not bDone and hunting and sweptLow
+        bState := 1
+        bBar   := bar_index
+        bExt   := low
+    else if bState == 1
+        bExt := math.min(bExt, low)
+        if close > hh3
+            float top = na
+            int   k0  = na
+            for k = 1 to maxWait
+                if high[k] < low[k + 2]
+                    top := low[k + 2]
+                    k0  := k
+                    break
+            if na(top)
+                bState := 0
+            else
+                bTop := top
+                bInv := false
+                for j = 0 to k0 - 1
+                    if close[j] > top
+                        bInv := true
+                bState := 2
+                bBar   := bar_index
+        else if bar_index - bBar > maxWait
+            bState := 0
+    else if bState == 2
+        if bar_index - bBar > maxWait
+            bState := 0
+        else if not bInv
+            bInv := close > bTop
+        else if low <= bTop and close > bTop
+            ictBuy   := true
+            ictEntry := close
+            ictStop  := bExt
+            bDone    := true
+            bState   := 0
+
+    // sell side: sweep of a high, bearish CISD, bullish FVG inverted, tap from below
+    if sState == 0 and not sDone and hunting and sweptHigh
+        sState := 1
+        sBar   := bar_index
+        sExt   := high
+    else if sState == 1
+        sExt := math.max(sExt, high)
+        if close < ll3
+            float bot = na
+            int   k1  = na
+            for k = 1 to maxWait
+                if low[k] > high[k + 2]
+                    bot := high[k + 2]
+                    k1  := k
+                    break
+            if na(bot)
+                sState := 0
+            else
+                sBot := bot
+                sInv := false
+                for j = 0 to k1 - 1
+                    if close[j] < bot
+                        sInv := true
+                sState := 2
+                sBar   := bar_index
+        else if bar_index - sBar > maxWait
+            sState := 0
+    else if sState == 2
+        if bar_index - sBar > maxWait
+            sState := 0
+        else if not sInv
+            sInv := close < sBot
+        else if high >= sBot and close < sBot
+            ictSell  := true
+            ictEntry := close
+            ictStop  := sExt
+            sDone    := true
+            sState   := 0
+
+if (ictBuy or ictSell) and math.abs(ictEntry - ictStop) > 0
+    risk = math.abs(ictEntry - ictStop)
+    tgt  = ictBuy ? ictEntry + rr * risk : ictEntry - rr * risk
+    alert((ictBuy ? "ICT BUY " : "ICT SELL ") + syminfo.ticker + " @ " + fmt(ictEntry) +
+          " | stop " + fmt(ictStop) + " | target " + fmt(tgt) + " (sweep > CISD > iFVG tap)",
+          alert.freq_once_per_bar_close)
+    label.new(bar_index, ictBuy ? low : high, ictBuy ? "ICT BUY" : "ICT SELL",
+              style = ictBuy ? label.style_label_up : label.style_label_down,
+              color = ictBuy ? color.lime : color.maroon, textcolor = color.white, size = size.small)
+
+plot(pdh, "Yesterday's high", color.new(color.gray, 30), style = plot.style_linebr)
+plot(pdl, "Yesterday's low", color.new(color.gray, 30), style = plot.style_linebr)
