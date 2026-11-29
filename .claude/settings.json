@@ -1,0 +1,14 @@
+{
+  "extraKnownMarketplaces": {
+    "hypergrok": {
+      "source": {
+        "source": "git",
+        "url": "https://github.com/galleonlabs/hypergrok-trading-desk.git",
+        "ref": "v1.10.0"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "hypergrok@hypergrok": true
+  }
+}
