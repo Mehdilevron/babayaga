@@ -28,8 +28,7 @@ import urllib.request
 UA = "Mozilla/5.0 (compatible; daily-report/2.0)"
 LINE = "━━━━━━━━━━━━━━━━━━"
 HOLD_DAYS = 10
-MIN_TRADES = 15   # a setup is shown only with this many past trades...
-MIN_WIN = 0.80    # ...this share of them won, and a positive average R
+MIN_TRADES = 15   # past trades needed before a record counts as proven
 TOP_N = 5
 STOCKS_N = 12
 MAX_BYTES = 3900
@@ -86,8 +85,10 @@ ICON = {"BUY": "🟢", "SELL": "🔴", None: "🟡"}
 try:
     from zoneinfo import ZoneInfo
     NY = ZoneInfo("America/New_York")
+    DUBAI = ZoneInfo("Asia/Dubai")
 except Exception:  # no tz database: close enough for a date
     NY = datetime.timezone(datetime.timedelta(hours=-5))
+    DUBAI = datetime.timezone(datetime.timedelta(hours=4))
 
 
 # ---------------------------------------------------------------- data
@@ -243,17 +244,27 @@ def analyse(symbol, long_only=False):
     return out
 
 
-def strong(x):
-    return bool(x and x.get("side") and x["trades"] >= MIN_TRADES
-                and x["won"] / x["trades"] >= MIN_WIN
+def has_setup(x):
+    return bool(x and x.get("side"))
+
+
+def proven(x):
+    """The rule made money on this market in the 2-year test, on enough trades."""
+    return bool(has_setup(x) and x["trades"] >= MIN_TRADES
                 and x["avg_r"] is not None and x["avg_r"] > 0)
 
 
-def filtered_out(x):
+def rank_key(x):
+    """Proven setups first, then the best average result."""
+    return (not proven(x), -(x["avg_r"] if x["avg_r"] is not None else -9))
+
+
+def record_mark(x):
+    if proven(x):
+        return "✅ Made money in the test"
     if x["trades"] < MIN_TRADES:
-        return "Setup hidden: only %d past trades (needs %d+)" % (x["trades"], MIN_TRADES)
-    return "Setup hidden: past win rate %d%% (needs %d%%+)" % (
-        round(100.0 * x["won"] / x["trades"]), round(100 * MIN_WIN))
+        return "⚠️ Too few past trades to judge"
+    return "⚠️ Lost money in the test: small size or skip"
 
 
 # ---------------------------------------------------------------- calendar
@@ -332,13 +343,19 @@ def window(events, start, hours):
     return [e for e in events if start <= e[0] <= end]
 
 
+def when(t, day=True):
+    """'Tue 17:30 Dubai · 08:30 NY' for an aware datetime."""
+    return "%s Dubai · %s NY" % (t.astimezone(DUBAI).strftime("%a %H:%M" if day else "%H:%M"),
+                                 t.astimezone(NY).strftime("%H:%M"))
+
+
 def event_lines(events, day_headers=False):
     groups = {}
     for t, ccy, flag, title, fc, prev in sorted(events):
         groups.setdefault((t, ccy, flag), []).append((title, fc, prev))
     out, last_day = [], None
     for (t, ccy, flag), items in sorted(groups.items()):
-        local = t.astimezone(NY)
+        local = t.astimezone(DUBAI)
         if day_headers and local.date() != last_day:
             out += ["", local.strftime("%a %d %b")]
             last_day = local.date()
@@ -355,7 +372,7 @@ def event_lines(events, day_headers=False):
         shown = (shown + [t for t in titles if t not in shown])[:3]
         rest = len(titles) - len(shown)
         head = " · ".join(shown) + (" (+%d more)" % rest if rest else "")
-        out.append("%s %s %s %s" % (local.strftime("%H:%M" if day_headers else "%a %H:%M"), flag, ccy, head))
+        out.append("%s %s %s %s" % (when(t, not day_headers), flag, ccy, head))
         if len(items) == 1 and (items[0][1] or items[0][2]):
             extra = []
             if items[0][1]:
@@ -410,6 +427,7 @@ def setup_lines(x, dp, indent="   ", gold=False):
     if gold:
         out += [indent + s for s in pct_from_close(x)]
     out.append(indent + history(x))
+    out.append(indent + record_mark(x))
     t = x.get("today")
     if t and ((t[2] >= x["entry"]) if x["side"] == "BUY" else (t[3] <= x["entry"])):
         out.append(indent + "⚡ Entry already reached today (now %s)" % fmt(t[4], dp))
@@ -439,7 +457,7 @@ def stocks_message(watch, news, note, rows):
     for k in range(0, len(names), 3):
         out.append(" · ".join(names[k:k + 3]))
     out.append("Showing the %d most traded. Buy-only." % len(rows))
-    buys = sorted([r for r in rows if strong(r[1])], key=lambda r: -r[1]["avg_r"])
+    buys = sorted([r for r in rows if has_setup(r[1])], key=lambda r: rank_key(r[1]))
     rest = [r for r in rows if r not in buys]
     if buys:
         out += ["", LINE, "🟢 BUY SETUPS (best first)"]
@@ -461,7 +479,7 @@ def stocks_message(watch, news, note, rows):
             out.append("%s %s  $%.2f  %s" % (icon, h["symbol"], x["close"], move(x["close"], x["prev"])))
             out.append("   %s · trend %s · RSI %.0f" % (
                 ", ".join(SETUP_NAMES.get(s, s) for s in h["setups"]), x["trend"], x["rsi"]))
-            out.append("   " + (filtered_out(x) if x["side"] else why_not(x, long_only=True)))
+            out.append("   " + why_not(x, long_only=True))
             if news.get(h["symbol"]):
                 out.append("   📰 " + short(news[h["symbol"]]))
     return "\n".join(out)
@@ -474,7 +492,7 @@ def news_warning(label, soon):
     if not hits:
         return None
     t, ccy, flag, title = hits[0][:4]
-    return "⚠️ News %s %s %s %s" % (t.astimezone(NY).strftime("%a %H:%M"), flag, ccy, title)
+    return "⚠️ News %s %s %s %s" % (when(t), flag, ccy, title)
 
 
 def calendar_section(events, cal):
@@ -482,7 +500,7 @@ def calendar_section(events, cal):
     if error:
         return ["Calendar not available (%s)." % error]
     out = event_lines(events, day_headers=True) if events else ["", "No high-impact news."]
-    out += ["", "Source: %s, New York time." % source]
+    out += ["", "Source: %s." % source]
     if note:
         out.append(note)
     return out
@@ -490,22 +508,20 @@ def calendar_section(events, cal):
 
 def forex_message(fx, week, cal):
     out = ["🟢 buy setup · 🔴 sell setup · 🟡 wait"]
-    order = sorted(fx, key=lambda r: (r[1] is None, not strong(r[1]),
-                                      -(r[1]["avg_r"] or 0) if strong(r[1]) else 0))
+    order = sorted(fx, key=lambda r: (r[1] is None, not (r[0][3] and has_setup(r[1])),
+                                      rank_key(r[1]) if has_setup(r[1]) else (True, 0)))
     for (name, symbol, dp, tradable), x in order:
         out.append("")
         if x is None:
             out.append("⚪ %s  no data" % name)
             continue
-        icon = (ICON[x["side"]] if strong(x) else ICON[None]) if tradable else "📊"
+        icon = ICON[x["side"]] if tradable else "📊"
         out.append("%s %s  %s" % (icon, name, fmt(x["close"], dp)))
         out.append("   %s day · %s week" % (move(x["close"], x["prev"]), move(x["close"], x["week"])))
         out.append("   Trend %s · RSI %.0f" % (x["trend"], x["rsi"]))
         out.append("   20-day %s – %s" % (fmt(x["lo20"], dp), fmt(x["hi20"], dp)))
-        if tradable and strong(x):
+        if tradable and has_setup(x):
             out += setup_lines(x, dp, gold=symbol == "GC=F")
-        elif tradable and x["side"]:
-            out.append("   " + filtered_out(x))
         elif tradable:
             out.append("   No setup: " + why_not(x))
     out += ["", "Gold = COMEX futures. Spot XAUUSD on TradingView is a little lower."]
@@ -514,10 +530,10 @@ def forex_message(fx, week, cal):
 
 
 def plan_message(data_day, top, soon, cal):
-    out = ["Data: %s close" % data_day.strftime("%a %d %b"), LINE, "🎯 TOP SETUPS (best first)",
-           "Filter: %d%%+ past wins, %d+ trades" % (round(100 * MIN_WIN), MIN_TRADES)]
+    out = ["Data: %s close" % data_day.strftime("%a %d %b"), LINE, "🎯 TODAY'S ENTRIES (best first)",
+           "✅ = made money in the 2-year test"]
     if not top:
-        out += ["", "No setup passed the filter today.", "No trade is also a decision."]
+        out += ["", "No entry today: no market is trending.", "No trade is also a decision."]
     for n, (label, dp, x, kind) in enumerate(top, 1):
         out.append("")
         out.append("%d) %s %s %s%s" % (n, ICON[x["side"]], x["side"], label, kind))
@@ -528,6 +544,7 @@ def plan_message(data_day, top, soon, cal):
         if label == "Gold":
             out += ["   " + s for s in pct_from_close(x)]
         out.append("   " + history(x))
+        out.append("   " + record_mark(x))
         t = x.get("today")
         if t and ((t[2] >= x["entry"]) if x["side"] == "BUY" else (t[3] <= x["entry"])):
             out.append("   ⚡ Entry already reached (now %s)" % fmt(t[4], dp))
@@ -538,7 +555,7 @@ def plan_message(data_day, top, soon, cal):
     if cal[2]:
         out.append("Calendar not available (%s)." % cal[2])
     elif soon:
-        out += event_lines(soon) + ["Source: %s, New York time." % cal[0]]
+        out += event_lines(soon) + ["Source: %s." % cal[0]]
     else:
         out.append("No high-impact news in the next 36 hours.")
     out += ["", LINE, "How to read this:",
@@ -636,14 +653,14 @@ def main():
     soon = window(events, now, 36)
     week = window(events, now, 24 * 7)
 
-    top = [(row[0], row[2], x, "") for row, x in fx if row[3] and strong(x)]
-    top += [(h["symbol"], 2, x, " (stock)") for h, x in stock_rows if strong(x)]
-    top = sorted(top, key=lambda t: -t[2]["avg_r"])[:TOP_N]
+    top = [(row[0], row[2], x, "") for row, x in fx if row[3] and has_setup(x)]
+    top += [(h["symbol"], 2, x, " (stock)") for h, x in stock_rows if has_setup(x)]
+    top = sorted(top, key=lambda t: rank_key(t[2]))[:TOP_N]
 
     days = [x["day"] for _, x in fx + stock_rows if x]
     data_day = max(days) if days else now.date()
     stamp = data_day.strftime("%a %d %b")
-    today = now.astimezone(NY).strftime("%a %d %b")
+    today = now.astimezone(DUBAI).strftime("%a %d %b")
 
     messages = []  # sent in this order; ntfy shows the newest on top
     messages += [(t, m, 3, ["chart_with_upwards_trend"]) for t, m in reversed(split(

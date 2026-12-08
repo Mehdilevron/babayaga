@@ -75,21 +75,47 @@ class Indicators(unittest.TestCase):
         self.assertEqual(dr.signal(0, [10], [9], [8], [75]), None)
 
 
-class Filter(unittest.TestCase):
+class Entries(unittest.TestCase):
     def x(self, trades, won, avg_r, side="BUY"):
         return {"side": side, "trades": trades, "won": won, "avg_r": avg_r}
 
-    def test_passes_only_with_enough_trades_wins_and_profit(self):
-        self.assertTrue(dr.strong(self.x(20, 16, 0.4)))         # 80%, 20 trades
-        self.assertFalse(dr.strong(self.x(20, 15, 0.4)))        # 75%
-        self.assertFalse(dr.strong(self.x(10, 9, 0.4)))         # too few trades
-        self.assertFalse(dr.strong(self.x(20, 17, -0.1)))       # wins but loses money
-        self.assertFalse(dr.strong(self.x(20, 17, 0.4, None)))  # no setup today
-        self.assertFalse(dr.strong(None))
+    def test_every_setup_is_an_entry(self):
+        self.assertTrue(dr.has_setup(self.x(20, 5, -0.4)))
+        self.assertFalse(dr.has_setup(self.x(20, 17, 0.4, None)))
+        self.assertFalse(dr.has_setup(None))
 
-    def test_reason_for_hiding(self):
-        self.assertEqual(dr.filtered_out(self.x(39, 21, 0.55)), "Setup hidden: past win rate 54% (needs 80%+)")
-        self.assertEqual(dr.filtered_out(self.x(9, 9, 1.0)), "Setup hidden: only 9 past trades (needs 15+)")
+    def test_proven_needs_enough_trades_and_profit(self):
+        self.assertTrue(dr.proven(self.x(20, 9, 0.2)))
+        self.assertFalse(dr.proven(self.x(10, 9, 0.4)))   # too few trades
+        self.assertFalse(dr.proven(self.x(20, 15, -0.1)))  # wins often but loses money
+
+    def test_proven_setups_rank_first_then_best_average(self):
+        a, b, c = self.x(20, 8, 0.1), self.x(20, 8, 0.5), self.x(10, 9, 0.9)
+        self.assertEqual(sorted([c, a, b], key=dr.rank_key), [b, a, c])
+
+    def test_record_mark(self):
+        self.assertEqual(dr.record_mark(self.x(20, 9, 0.2)), "✅ Made money in the test")
+        self.assertEqual(dr.record_mark(self.x(9, 9, 1.0)), "⚠️ Too few past trades to judge")
+        self.assertEqual(dr.record_mark(self.x(39, 21, -0.05)), "⚠️ Lost money in the test: small size or skip")
+
+    def test_forex_lists_entries_first_proven_on_top(self):
+        def mk(side, trades, avg_r):
+            return {"side": side, "trades": trades, "won": trades // 2, "avg_r": avg_r, "close": 1.1,
+                    "prev": 1.1, "week": 1.1, "trend": "up", "rsi": 55.0, "lo20": 1.0, "hi20": 1.2,
+                    "entry": 1.12, "stop": 1.1, "target": 1.16, "today": None}
+        fx = [(("WAIT/USD", "W=X", 5, True), mk(None, 0, None)),
+              (("WEAK/USD", "K=X", 5, True), mk("SELL", 20, -0.1)),
+              (("GOOD/USD", "G=X", 5, True), mk("BUY", 20, 0.3)),
+              (("NODATA", "N=X", 5, True), None)]
+        text = dr.forex_message(fx, [], ("Yahoo", "", ""))
+        order = [n for n in ("GOOD/USD", "WEAK/USD", "WAIT/USD", "NODATA") if n in text]
+        self.assertEqual(sorted(order, key=text.index), ["GOOD/USD", "WEAK/USD", "WAIT/USD", "NODATA"])
+        self.assertIn("🟢 GOOD/USD", text)
+        self.assertIn("🔴 WEAK/USD", text)
+
+    def test_times_in_dubai_and_new_york(self):
+        t = datetime.datetime(2026, 12, 9, 13, 30, tzinfo=datetime.timezone.utc)
+        self.assertEqual(dr.when(t), "Wed 17:30 Dubai · 08:30 NY")
 
 
 class Calendar(unittest.TestCase):

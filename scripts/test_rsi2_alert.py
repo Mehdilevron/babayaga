@@ -45,6 +45,23 @@ class Rule(unittest.TestCase):
         self.assertAlmostEqual(trades[0], (UP[-1] + 2) / (UP[-1] - 3) - 1 - ra.COST)
 
 
+class NextOpen(unittest.TestCase):
+    def test_friday_close_trades_monday(self):
+        t = ra.next_open(datetime.date(2026, 12, 4))  # Friday
+        self.assertEqual((t.date(), t.hour, t.minute), (datetime.date(2026, 12, 7), 9, 30))
+
+    def test_dubai_time_follows_us_clock_changes(self):
+        winter = ra.open_text(ra.next_open(datetime.date(2026, 12, 7)))
+        summer = ra.open_text(ra.next_open(datetime.date(2026, 7, 6)))
+        self.assertEqual(winter, "Tue 6:30 PM Dubai (9:30 AM NY)")
+        self.assertEqual(summer, "Tue 5:30 PM Dubai (9:30 AM NY)")
+
+    def test_buy_line_says_when(self):
+        x = ra.decide(series(UP + [UP[-1] - 1]), UP[-1] - 3)
+        out = ra.lines("SPY", "S&P 500", x, "at the open, Tue 6:30 PM Dubai (9:30 AM NY)")
+        self.assertEqual(out[1], "   Buy at the open, Tue 6:30 PM Dubai (9:30 AM NY)")
+
+
 class Market(unittest.TestCase):
     def meta(self, start, end):
         return {"currentTradingPeriod": {"regular": {"start": start.timestamp(), "end": end.timestamp()}}}

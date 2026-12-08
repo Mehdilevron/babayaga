@@ -27,8 +27,10 @@ HISTORY_FROM = datetime.date(2005, 1, 1)
 try:
     from zoneinfo import ZoneInfo
     NY = ZoneInfo("America/New_York")
+    DUBAI = ZoneInfo("Asia/Dubai")
 except Exception:  # no tz database: close enough for a date
     NY = datetime.timezone(datetime.timedelta(hours=-5))
+    DUBAI = datetime.timezone(datetime.timedelta(hours=4))
 
 
 def get_json(url):
@@ -105,16 +107,33 @@ def record(trades):
         100 * sum(trades) / len(trades))
 
 
-def lines(symbol, name, x):
+def next_open(day):
+    """The next US session's 9:30 AM New York open after `day` (weekends skipped;
+    exchange holidays are not known here)."""
+    d = day + datetime.timedelta(days=1)
+    while d.weekday() >= 5:
+        d += datetime.timedelta(days=1)
+    return datetime.datetime(d.year, d.month, d.day, 9, 30, tzinfo=NY)
+
+
+def open_text(t):
+    """'Tue 6:30 PM Dubai (9:30 AM NY)'."""
+    dub = t.astimezone(DUBAI)
+    return "%s %s Dubai (9:30 AM NY)" % (dub.strftime("%a"), dub.strftime("%-I:%M %p"))
+
+
+def lines(symbol, name, x, at="near the close"):
     p, out = x["price"], []
     if x["action"] == "BUY":
         out.append("🟢 BUY  %s  $%.2f  (%s)" % (symbol, p, name))
+        out.append("   Buy %s" % at)
         out.append("   RSI(2) %.1f · above its 200-day avg" % x["rsi"])
         out.append("   Sell later: first close above the 5-day avg")
         out.append("   " + record(x["trades"]))
     elif x["action"] == "SELL":
         d, e = x["pos"]
         out.append("🔴 SELL %s  $%.2f  (%s)" % (symbol, p, name))
+        out.append("   Sell %s" % at)
         out.append("   Bought %s at %.2f → %+.1f%%" % (d.strftime("%a %d %b"), e, 100 * (p / e - 1)))
         out.append("   Price is above the 5-day avg %.2f" % x["sma5"])
     elif x["action"] == "HOLD":
@@ -141,9 +160,12 @@ def market_state(meta, now):
     return "open" if now.timestamp() >= start else "closed"
 
 
-def build(now, force=False):
-    """(title, message, priority) or None when there is no session today."""
-    rows, actions, state = [], 0, None
+def build(now, force=False, at_open=False):
+    """(title, message, priority) or None when there is no session today.
+
+    at_open: run after the US close (the Dubai morning). Today's close is the
+    signal and the trade is made at the next open."""
+    rows, actions, state, open_at = [], 0, None, None
     for symbol, name in FUNDS:
         try:
             days, meta = fetch(symbol)
@@ -151,11 +173,19 @@ def build(now, force=False):
             rows.append(["⚪ %s  no data (%s)" % (symbol, type(e).__name__)])
             continue
         if state is None:
-            state = "open" if force else market_state(meta, now)
+            if at_open:
+                # the last bar must be the session that just closed: 16 hours back
+                # from a run between the US close and the next open lands on its day,
+                # in winter (23:30 New York) and in summer (00:30 New York) alike
+                closed = (now - datetime.timedelta(hours=16)).date()
+                state = "open" if force or (days and days[-1][0] == closed) else "closed"
+            else:
+                state = "open" if force else market_state(meta, now)
             if state == "closed":
                 return None
-        if force:
-            live, days = days[-1][1], days[:-1]  # test: treat the last close as live
+        if force or at_open:
+            open_at = open_at or next_open(days[-1][0])
+            live, days = days[-1][1], days[:-1]  # the last close is the signal
         else:
             if days and days[-1][0] == now.date():
                 days = days[:-1]  # today's bar is still forming
@@ -165,24 +195,34 @@ def build(now, force=False):
             continue
         x = decide(days, live)
         actions += x["action"] in ("BUY", "SELL")
-        rows.append(lines(symbol, name, x))
+        rows.append(lines(symbol, name, x, ("at the open, " + open_text(open_at)) if at_open else "near the close"))
         time.sleep(0.3)
     stamp = now.strftime("%a %d %b")
     if state == "closed-early":
         return ("📊 RSI(2) · %s" % stamp, "The market closed early today. No RSI(2) alerts.", 2)
     order = sorted(rows, key=lambda r: "🟢🔴🔵⚪".find(r[0][0]) if r and r[0][0] in "🟢🔴🔵⚪" else 9)
-    head = ("%d action%s near the close" % (actions, "" if actions == 1 else "s")) if actions else "No action today"
+    when = "at the next US open" if at_open else "near the close"
+    head = ("%d action%s %s" % (actions, "" if actions == 1 else "s", when)) if actions else "No action today"
     body = [head, LINE]
     for r in order:
         body += r + [""]
-    body += [LINE, "How to use it:",
-             "• Act in the last minutes, 3:45-4:00 PM.",
-             "• Same money in each fund, one at a time.",
-             "• No stop in the test. Worst trade -13%.",
-             "• 2005-2026, 5 funds: 71% won, max",
-             "  drawdown 12%, about 2.7% a year.",
-             "Rule-based, not advice."]
-    return ("📊 RSI(2) at %s · %s" % (now.strftime("%-I:%M %p"), stamp), "\n".join(body), 4 if actions else 2)
+    body += [LINE, "How to use it:"]
+    if at_open:
+        body += ["• Act at the US open: %s." % open_text(open_at),
+                 "• A market-on-open order works too.",
+                 "• Same money in each fund, one at a time.",
+                 "• No stop in the test. Worst trade -13%.",
+                 "• At the open, 2005-2026: 68% won."]
+        title = "📊 RSI(2) · for the %s open" % open_at.astimezone(DUBAI).strftime("%a %d %b")
+    else:
+        body += ["• Act in the last minutes, 3:45-4:00 PM.",
+                 "• Same money in each fund, one at a time.",
+                 "• No stop in the test. Worst trade -13%.",
+                 "• 2005-2026, 5 funds: 71% won, max",
+                 "  drawdown 12%, about 2.7% a year."]
+        title = "📊 RSI(2) at %s · %s" % (now.strftime("%-I:%M %p"), stamp)
+    body.append("Rule-based, not advice.")
+    return (title, "\n".join(body), 4 if actions else 2)
 
 
 def send(topic, title, text, priority):
@@ -202,10 +242,12 @@ def main():
     ap.add_argument("--topic", required=True)
     ap.add_argument("--test", action="store_true", help='put "TEST - " in front of the title')
     ap.add_argument("--force", action="store_true", help="run on a closed day, using the last close as live")
+    ap.add_argument("--at-open", action="store_true",
+                    help="run after the US close: signal on today's close, trade at the next open")
     ap.add_argument("--dry-run", action="store_true", help="print, do not send")
     a = ap.parse_args()
     now = datetime.datetime.now(NY)
-    msg = build(now, a.force)
+    msg = build(now, a.force, a.at_open)
     if msg is None:
         print("No session today (weekend or holiday): nothing sent.")
         return 0
