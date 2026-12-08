@@ -79,6 +79,12 @@ h1{font-size:clamp(32px,4.5vw,48px);line-height:1.05;margin:0;font-weight:700}
 .sw{color:var(--mute);font-size:14px}
 .ft{margin-top:auto;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between;padding:12px 16px 14px;font-size:13px}
 .chip{border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-weight:600}
+.chip.ga{background:var(--buy);border-color:var(--buy);color:#fff}
+.qc{list-style:none;margin:12px 16px 0;padding:0;display:flex;flex-wrap:wrap;gap:6px}
+.qc li{font-size:12.5px;font-weight:600;border:1px solid var(--line);border-radius:999px;padding:2px 9px;color:var(--mute)}
+.qc li.ok{border-color:var(--buy);color:var(--buy)}
+.qc li.ok::before{content:"\2713  "}.qc li.no::before{content:"\2715  "}
+.rec{margin:0;padding-left:18px}.rec li{margin:4px 0}
 .st{color:var(--mute)}
 .st.hot{color:var(--ink);font-weight:600}
 .lower{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;margin-top:22px}
@@ -112,6 +118,10 @@ h2{font-size:22px;margin:0 0 8px;line-height:1.2}
     <div class="panel"><h2>Watchlist: waiting for a trigger</h2><ul id="watch"></ul></div>
     <div class="panel"><h2>Event clock</h2><dl class="ev" id="events"></dl></div>
   </section>
+  <section class="lower">
+    <div class="panel"><h2>Track record</h2><ul class="rec" id="track"></ul></div>
+    <div class="panel"><h2>Removed this scan</h2><ul class="rec" id="removed"></ul></div>
+  </section>
   <p class="note" id="src">Setups are analysis, not instructions. Nothing is traded until you confirm a full order in Claude. A green band means buy and a red band means sell. On each ladder the red zone is your risk and the green zone is your reward.</p>
 </div></main>
 <script type="application/json" id="seed">__SEED_JSON__</script>
@@ -121,6 +131,7 @@ const $=id=>document.getElementById(id);
 const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const num=v=>typeof v==="number"&&isFinite(v)?v:parseFloat(v);
 const sk=l=>{l=String(l||"").toLowerCase();return l.startsWith("bull")?"bull":l.startsWith("bear")?"bear":"neu"};
+const QC=[["trend","Trend"],["market","Market"],["level","Level"],["rr","R:R 2+"],["sentiment","Sentiment"]];
 const AN=[["chart","Chart"],["news","News / macro"],["sentiment","Sentiment"],["risk","Risk"],["plan","Plan"]];
 const an=a=>a&&typeof a==="object"?`<dl class="an">${AN.filter(([k])=>a[k]).map(([k,n])=>`<dt>${n}</dt><dd>${esc(a[k])}</dd>`).join("")}</dl>`:"";
 const fmt=v=>{const n=num(v);if(!isFinite(n))return esc(v);const a=Math.abs(n);const d=a>=1000?1:a>=100?2:a>=10?3:a>=1?4:a>=0.01?5:7;return String(+n.toFixed(d))};
@@ -157,7 +168,7 @@ function ticket(s){
   const buy=String(s.side).toUpperCase()==="BUY";
   const p=prices[s.symbol]??null;
   const [st,cls]=status(s,p);
-  const tp=s.tp||[],rr=s.rr||[];
+  const tp=s.tp||[],rr=s.rr||[],q=s.quality||{},qn=QC.filter(([k])=>q.checks&&q.checks[k]).length;
   return`<article class="tk ${buy?"buy":"sell"}">
   <header class="hd"><span class="side">${buy?"BUY":"SELL"}</span><div class="sym">${esc(s.symbol)}<small>${esc(s.type||"limit")} order</small></div><div class="px">${p!=null?fmt(p):"–"}<small>live price</small></div></header>
   ${ladder(s,p)}
@@ -168,9 +179,10 @@ function ticket(s){
     ${tp.map((t,i)=>`<div class="t"><dt>Take profit ${i+1}</dt><dd>${fmt(t)}</dd></div>`).join("")}
     <div><dt>Size per $10 risk</dt><dd style="white-space:normal;font-size:15px">${esc(s.size_per_10||"–")}</dd></div>
   </dl>
-  <div class="why"><b>Why this trade:</b> ${esc(s.reason)}${an(s.analysis)}</div>
+  ${q.checks?`<ul class="qc" aria-label="Quality checks">${QC.map(([k,n])=>`<li class="${q.checks[k]?"ok":"no"}">${n}</li>`).join("")}</ul>`:""}
+  <div class="why"><b>Why take it:</b> ${esc(s.reason)}${an(s.analysis)}</div>
   <p class="inv"><b>Cancel if:</b> ${esc(s.invalid)}</p>
-  <footer class="ft"><span><span class="chip">Confidence: ${esc(s.confidence||"–")}</span> ${s.sentiment?`<span class="chip ${sk(s.sentiment.label)}">Sentiment: ${esc(s.sentiment.label)} ${esc(s.sentiment.score??"")}</span>`:""}</span><span class="${cls}">${esc(st)}</span></footer>
+  <footer class="ft"><span>${q.grade?`<span class="chip${q.grade==="A"?" ga":""}">Grade ${esc(q.grade)} · ${qn}/5</span> `:""}<span class="chip">Confidence: ${esc(s.confidence||"–")}</span> ${s.sentiment?`<span class="chip ${sk(s.sentiment.label)}">Sentiment: ${esc(s.sentiment.label)} ${esc(s.sentiment.score??"")}</span>`:""}</span><span class="${cls}">${esc(st)}</span></footer>
 </article>`;
 }
 
@@ -185,6 +197,8 @@ function render(){
   const se=Array.isArray(scan.sentiment)?scan.sentiment.filter(m=>m&&m.symbol):[];
   $("sent").innerHTML=se.length?se.map(m=>{const sc=Math.max(0,Math.min(100,num(m.score)||50));return`<div class="srow"><b>${esc(m.symbol)}</b><span class="lab ${sk(m.label)}">${esc(m.label)}</span><span class="gauge" role="img" aria-label="${esc(m.label)} ${sc} of 100"><i style="left:${sc}%"></i></span><span class="sc">${sc}</span><span class="sw">${esc(m.why)}</span></div>`}).join(""):'<p class="sw">No sentiment readings in this scan.</p>';
   $("watch").innerHTML=(scan.watchlist||[]).map(w=>`<li>${esc(w)}</li>`).join("")||"<li>Nothing close to a trigger.</li>";
+  const tr=scan.track_record;$("track").innerHTML=(Array.isArray(tr)?tr:tr?[tr]:[]).map(x=>`<li>${esc(x)}</li>`).join("")||"<li>No results recorded yet.</li>";
+  $("removed").innerHTML=(scan.removed||[]).map(r=>`<li><b>${esc(r.side)} ${esc(r.symbol)}</b>: ${esc(r.why)}</li>`).join("")||"<li>Nothing removed.</li>";
   $("events").innerHTML=(scan.events||[]).map(e=>`<dt>${esc(e.when)}</dt><dd>${esc(e.what)}</dd>`).join("")||"<dt>–</dt><dd>No events listed.</dd>";
   startPrices(ss.map(s=>s.symbol));
 }

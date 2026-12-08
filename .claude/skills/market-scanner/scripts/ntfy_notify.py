@@ -2,32 +2,22 @@
 """Send market-scanner setups to the user's phone through ntfy (https://ntfy.sh).
 
 Usage:
-  python3 ntfy_notify.py --topic TOPIC --setups setups.json [--click URL] [--server https://ntfy.sh] [--dry-run] [--all]
+  python3 ntfy_notify.py --topic TOPIC --setups scan.json [--click URL] [--server https://ntfy.sh] [--dry-run] [--all]
 
-What it sends each run:
+What it sends each run (plain text laid out for a phone screen: short lines,
+one block per item, dividers between sections; no Markdown, which the iOS app
+does not render):
   * one HIGH-priority card per setup that is NEW or CHANGED since the last run:
-    green circle for BUY, red circle for SELL, with entry/SL/TPs, R:R, size, reason,
-    sentiment, the full "why this trade" analysis, invalidation and confidence.
-    Unchanged setups are not re-sent (no spam).
-  * one LOW-priority summary of all active setups (always), so the hourly
-    analysis arrives quietly even when nothing changed.
-  * one sentiment digest whenever any market's sentiment label changed.
-State (fingerprints of the last run) is kept in the companion topic
-"<TOPIC>-state", which ntfy caches for ~12h. The user does not subscribe to it.
+    entry, stop, TP1/TP2/TP3 with R multiples, sentiment, quality grade with the
+    five checks, size, the full "why take it" breakdown and the cancel condition.
+    Unchanged setups are not re-sent.
+  * one LOW-priority summary every run: one 4-line block per setup, what was
+    removed and why, the watchlist, the track record and the market regime.
+  * one sentiment report when any label changed, or every 4 hours.
+State (fingerprints, sentiment labels, last report time) is kept in the companion
+topic "<TOPIC>-state", which ntfy caches for ~12h. The user does not subscribe to it.
 
-setups.json shape:
-{
-  "scan_time": "2026-12-08 13:00 UTC",
-  "regime": "BTC relief rally inside downtrend; Fed hike Wed",
-  "next_event": "FOMC Wed 19:00 UTC",
-  "setups": [
-    {"symbol": "BCHUSD", "side": "BUY", "type": "limit", "entry": 186.0, "sl": 182.8,
-     "tp": [193.5, 197.5], "rr": [2.3, 3.6], "size_per_10": "0.62 lots",
-     "reason": "Strongest major, +28% off Dec 5 low; buy pullback into breakout base",
-     "invalid": "4h close < 183.6", "confidence": "Likely"}
-  ],
-  "watchlist": ["BTCUSD long only > 48,800 4h close"]
-}
+The scan.json shape is documented in SKILL.md section 6a (see assets/latest-scan.json).
 Only the standard library is used.
 """
 import argparse
@@ -37,13 +27,16 @@ import time
 import urllib.error
 import urllib.request
 
-UA = {"User-Agent": "market-scanner/1.0", "Content-Type": "application/json"}
+UA = {"User-Agent": "market-scanner/1.1", "Content-Type": "application/json"}
+LINE = "─" * 15
+DIGEST_EVERY = 4 * 3600
+YES, NO = "\u2705", "\u2B1C"
+CHECKS = (("trend", "Trend"), ("market", "Market"), ("level", "Level"), ("rr", "R:R 2+"), ("sentiment", "Sentiment"))
 
 
 def fmt(x):
     if isinstance(x, (int, float)):
-        s = f"{x:.6f}".rstrip("0").rstrip(".")
-        return s
+        return f"{x:.6f}".rstrip("0").rstrip(".")
     return str(x)
 
 
@@ -52,24 +45,24 @@ def fingerprint(s):
 
 
 def get_state(server, topic):
-    """Return (fingerprints, sentiment labels) from the last run, kept in <topic>-state."""
+    """Return (fingerprints, sentiment labels, last report time) from <topic>-state."""
     url = f"{server}/{topic}-state/json?poll=1&since=12h"
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=15) as r:
             lines = [l for l in r.read().decode().splitlines() if l.strip()]
         msgs = [m for m in (json.loads(l) for l in lines) if m.get("event") == "message"]
         if not msgs:
-            return set(), {}
+            return set(), {}, 0
         st = json.loads(msgs[-1]["message"])
-        return set(st.get("fps", [])), dict(st.get("sent", {}))
+        return set(st.get("fps", [])), dict(st.get("sent", {})), float(st.get("dig", 0))
     except Exception as e:  # state is a convenience; never block alerts on it
         print(f"warn: could not read state: {e}", file=sys.stderr)
-        return set(), {}
+        return set(), {}, 0
 
 
 def publish(server, payload, dry):
     if dry:
-        print(json.dumps(payload, ensure_ascii=False, indent=1))
+        print(f"\n=== {payload.get('title', '(state)')} ===\n{payload['message']}")
         return True
     data = json.dumps(payload).encode()
     # ntfy.sh rate-limits bursts per IP (HTTP 429): pace every post and back off on 429.
@@ -87,72 +80,104 @@ def publish(server, payload, dry):
     return False
 
 
-DOT = {"bullish": "\U0001F7E2", "bearish": "\U0001F534"}
+def kind(label):
+    l = str(label).lower()
+    return "bull" if l.startswith("bull") else "bear" if l.startswith("bear") else "neu"
 
 
-def dot(label):
-    return DOT.get(str(label).lower(), "\u26AA")
+DOT = {"bull": "\U0001F7E2", "bear": "\U0001F534", "neu": "⚪"}
+SQ = {"bull": "\U0001F7E9", "bear": "\U0001F7E5", "neu": "\U0001F7E8"}
+
+
+def bar(score, label):
+    try:
+        n = max(0, min(10, round(float(score) / 10)))
+    except (TypeError, ValueError):
+        n = 5
+    return SQ[kind(label)] * n + "⬜" * (10 - n)
+
+
+def grade(s):
+    q = s.get("quality") or {}
+    checks = q.get("checks") or {}
+    passed = sum(1 for k, _ in CHECKS if checks.get(k))
+    return q.get("grade", "-"), passed, checks
+
+
+def base(topic, click, title, message, tags, priority):
+    p = {"topic": topic, "title": title, "message": message[:3900], "tags": tags, "priority": priority}
+    if click:
+        p["click"] = click
+    return p
 
 
 def card(s, topic, click):
     buy = s["side"].upper() == "BUY"
-    tp = s.get("tp", [])
-    rr = " / ".join(fmt(r) for r in s.get("rr", []))
+    e, sl = float(s["entry"]), float(s["sl"])
+    tp, rr = s.get("tp", []), s.get("rr", [])
+    g, passed, checks = grade(s)
     sen = s.get("sentiment") or {}
     a = s.get("analysis") or {}
-    lines = [
-        f"Entry: {fmt(s['entry'])} ({s.get('type', 'limit')} order)",
-        f"Stop loss: {fmt(s['sl'])}",
-    ]
-    lines += [f"Take profit {i + 1}: {fmt(t)}" for i, t in enumerate(tp)]
-    lines.append(f"R:R {rr}" + (f"  |  Size per $10 risk: {s['size_per_10']}" if s.get("size_per_10") else ""))
+    risk_pct = abs(sl - e) / e * 100
+    lines = [f"\U0001F3AF Entry: {fmt(s['entry'])} ({s.get('type', 'limit')})",
+             f"\U0001F6D1 Stop: {fmt(s['sl'])} (risk {risk_pct:.1f}%)"]
+    for i, t in enumerate(tp):
+        r = f" ({fmt(rr[i])}R)" if i < len(rr) else ""
+        lines.append(f"\U0001F4B0 TP{i + 1}: {fmt(t)}{r}")
+    lines.append(LINE)
     if sen:
-        lines.append(f"Sentiment: {dot(sen.get('label'))} {sen.get('label', '')} ({sen.get('score', '-')}/100)")
-    lines += ["", "WHY THIS TRADE", s.get("reason", "")]
-    for key, name in (("chart", "Chart"), ("news", "News / macro"), ("sentiment", "Sentiment"),
-                      ("risk", "Risk"), ("plan", "Plan")):
+        lines.append(f"\U0001F321 Sentiment: {DOT[kind(sen.get('label'))]} {sen.get('label', '')} {sen.get('score', '-')}/100")
+    if checks:
+        lines.append(f"⭐ Grade {g}: {passed} of 5 checks")
+        ticks = [f"{YES if checks.get(k) else NO} {n}" for k, n in CHECKS]
+        lines += ["   ".join(ticks[:3]), "   ".join(ticks[3:])]
+    if s.get("size_per_10"):
+        lines.append(f"\U0001F4B5 Size: {s['size_per_10']} per $10 risk")
+    lines += [LINE, "\U0001F4A1 WHY TAKE IT", s.get("reason", "")]
+    for key, icon, name in (("chart", "\U0001F4C8", "Chart"), ("news", "\U0001F4F0", "News"),
+                            ("sentiment", "\U0001F9ED", "Sentiment"), ("risk", "⚠️", "Risk"),
+                            ("plan", "\U0001F4CB", "Plan")):
         if a.get(key):
-            lines.append(f"\u2022 {name}: {a[key]}")
-    lines += ["", f"CANCEL IF: {s.get('invalid', '')}", f"Confidence: {s.get('confidence', '')}"]
-    p = {
-        "topic": topic,
-        "title": f"{'BUY' if buy else 'SELL'} {s['symbol']} @ {fmt(s['entry'])}  |  TP2 {fmt(tp[-1]) if tp else '-'}",
-        "message": "\n".join(lines)[:3900],
-        "tags": ["green_circle", "chart_with_upwards_trend"] if buy else ["red_circle", "chart_with_downwards_trend"],
-        "priority": 4,
-    }
-    if click:
-        p["click"] = click
-    return p
+            lines += ["", f"{icon} {name}", a[key]]
+    lines += [LINE, f"\U0001F6AB Cancel if: {s.get('invalid', '')}", f"\U0001F50E Confidence: {s.get('confidence', '')}"]
+    title = f"{'BUY' if buy else 'SELL'} {s['symbol']}  ·  Grade {g}"
+    tags = ["green_circle"] if buy else ["red_circle"]
+    return base(topic, click, title, "\n".join(lines), tags, 4)
 
 
-def summary(d, topic, click, new_count, dropped):
+def summary(d, topic, click, new_fps, dropped):
     rows = []
     for s in d.get("setups", []):
-        tp = s.get("tp", [])
-        tps = " / ".join(fmt(t) for t in tp[:2]) or "-"
-        rows.append(f"{dot('bullish' if s['side'].upper() == 'BUY' else 'bearish')} {s['side'].upper()} {s['symbol']}  "
-                    f"{fmt(s['entry'])} | SL {fmt(s['sl'])} | TP {tps}")
-    if not rows:
-        rows.append("No setup passes the filters this hour. Stand aside.")
-    if dropped:
-        rows += ["", "Removed since last scan: " + ", ".join(sorted(dropped))]
+        buy = s["side"].upper() == "BUY"
+        g, _, _ = grade(s)
+        sen = s.get("sentiment") or {}
+        new = "  \U0001F195" if fingerprint(s) in new_fps else ""
+        rows += [f"{DOT['bull' if buy else 'bear']} {'BUY' if buy else 'SELL'} {s['symbol']}  ·  Grade {g}{new}",
+                 f"Entry {fmt(s['entry'])}  |  SL {fmt(s['sl'])}",
+                 "TP " + "  /  ".join(fmt(t) for t in s.get("tp", []))]
+        if sen:
+            rows.append(f"Sentiment: {sen.get('label', '')} {sen.get('score', '')}")
+        rows.append("")
+    if not d.get("setups"):
+        rows += ["No setup passes the filters this hour.", "Standing aside is a position.", ""]
+    removed = d.get("removed") or [{"symbol": x.split()[0], "side": x.split()[1], "why": ""} for x in sorted(dropped)]
+    if removed:
+        rows += [LINE, "\U0001F5D1 REMOVED"]
+        rows += [f"• {r['side']} {r['symbol']}" + (f": {r['why']}" if r.get("why") else "") for r in removed]
     if d.get("watchlist"):
-        rows += ["", "Watch: " + " | ".join(d["watchlist"][:4])]
-    if d.get("regime"):
-        rows += ["", "Regime: " + d["regime"]]
-    if d.get("next_event"):
-        rows.append("Next event: " + d["next_event"])
-    p = {
-        "topic": topic,
-        "title": f"Scan {d.get('scan_time', '')}: {len(d.get('setups', []))} setups, {new_count} new",
-        "message": "\n".join(rows)[:3900],
-        "tags": ["bar_chart"],
-        "priority": 2,
-    }
-    if click:
-        p["click"] = click
-    return p
+        rows += [LINE, "\U0001F440 WATCHLIST"] + [f"• {w}" for w in d["watchlist"][:5]]
+    tr = d.get("track_record")
+    if tr:
+        rows += [LINE, "\U0001F4D2 TRACK RECORD"] + ([tr] if isinstance(tr, str) else list(tr))
+    if d.get("regime") or d.get("next_event"):
+        rows += [LINE, "\U0001F30D MARKET"]
+        if d.get("regime"):
+            rows.append(d["regime"])
+        if d.get("next_event"):
+            rows.append(f"⏰ Next: {d['next_event']}")
+    n = len(d.get("setups", []))
+    title = f"Scan {str(d.get('scan_time', '')).split(' ', 1)[-1]}  ·  {n} setup{'s' if n != 1 else ''}, {len(new_fps)} new"
+    return base(topic, click, title, "\n".join(rows).strip(), ["bar_chart"], 2)
 
 
 def sentiment_digest(d, topic, click, prev_sent):
@@ -160,20 +185,13 @@ def sentiment_digest(d, topic, click, prev_sent):
     for m in d.get("sentiment", []):
         lab = m.get("label", "")
         if prev_sent.get(m["symbol"]) not in (None, lab):
-            changed.append(f"{m['symbol']} {prev_sent[m['symbol']]} -> {lab}")
-        rows.append(f"{dot(lab)} {m['symbol']} {lab} {m.get('score', '-')}/100: {m.get('why', '')}")
+            changed.append(f"• {m['symbol']}: {prev_sent[m['symbol']]} → {lab}")
+        rows += [f"{DOT[kind(lab)]} {m['symbol']}  ·  {lab} {m.get('score', '-')}",
+                 bar(m.get("score"), lab), m.get("why", ""), ""]
     if changed:
-        rows = ["Changed: " + "; ".join(changed), ""] + rows
-    p = {
-        "topic": topic,
-        "title": f"Market sentiment {d.get('scan_time', '')}",
-        "message": "\n".join(rows)[:3900],
-        "tags": ["thermometer"],
-        "priority": 3,
-    }
-    if click:
-        p["click"] = click
-    return p
+        rows = ["\U0001F504 CHANGED"] + changed + [LINE] + rows
+    title = f"Market sentiment  ·  {str(d.get('scan_time', '')).split(' ', 1)[-1]}"
+    return base(topic, click, title, "\n".join(rows).strip(), ["thermometer"], 3)
 
 
 def main():
@@ -183,29 +201,32 @@ def main():
     ap.add_argument("--click", default="")
     ap.add_argument("--server", default="https://ntfy.sh")
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--all", action="store_true", help="send every setup card, even unchanged ones")
+    ap.add_argument("--all", action="store_true", help="send every setup card and the sentiment report")
     a = ap.parse_args()
 
     with open(a.setups, encoding="utf-8") as f:
         d = json.load(f)
-    prev, prev_sent = (set(), {}) if a.all else get_state(a.server, a.topic)
+    prev, prev_sent, last_dig = (set(), {}, 0) if a.all else get_state(a.server, a.topic)
     cur = {fingerprint(s): s for s in d.get("setups", [])}
-    new = [s for fp, s in cur.items() if fp not in prev]
-    prev_syms = {fp.split("|")[0] + " " + fp.split("|")[1] for fp in prev}
-    cur_syms = {fp.split("|")[0] + " " + fp.split("|")[1] for fp in cur}
-    dropped = prev_syms - cur_syms
+    new_fps = [fp for fp in cur if fp not in prev]
+    pair = lambda fp: " ".join(fp.split("|")[:2])
+    dropped = {pair(fp) for fp in prev} - {pair(fp) for fp in cur}
     cur_sent = {m["symbol"]: m.get("label", "") for m in d.get("sentiment", [])}
+    now = time.time()
+    send_dig = bool(cur_sent) and (a.all or cur_sent != prev_sent or now - last_dig >= DIGEST_EVERY)
 
     ok = True
-    for s in new:
-        ok &= publish(a.server, card(s, a.topic, a.click), a.dry_run)
-    ok &= publish(a.server, summary(d, a.topic, a.click, len(new), dropped), a.dry_run)
-    if cur_sent and cur_sent != prev_sent:
+    for fp in new_fps:
+        ok &= publish(a.server, card(cur[fp], a.topic, a.click), a.dry_run)
+    ok &= publish(a.server, summary(d, a.topic, a.click, set() if a.all else set(new_fps), dropped), a.dry_run)
+    if send_dig:
         ok &= publish(a.server, sentiment_digest(d, a.topic, a.click, prev_sent), a.dry_run)
+        last_dig = now
     if not a.dry_run:
         publish(a.server, {"topic": f"{a.topic}-state", "priority": 1,
-                           "message": json.dumps({"fps": sorted(cur), "sent": cur_sent})}, False)
-    print(f"sent {len(new)} new card(s) + summary; dropped={sorted(dropped)}; ok={ok}")
+                           "message": json.dumps({"fps": sorted(cur), "sent": cur_sent, "dig": last_dig})}, False)
+    print(f"sent {len(new_fps)} new card(s) + summary{' + sentiment' if send_dig else ''}; "
+          f"dropped={sorted(dropped)}; ok={ok}")
     return 0 if ok else 1
 
 

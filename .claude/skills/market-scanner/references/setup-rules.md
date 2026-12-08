@@ -47,3 +47,21 @@ For FX pairs quoted in non-USD (for example USDJPY), the P/L per pip is in the q
 - **[Certain]** is only for facts: a price, a level printed on the chart, a scheduled event date that has been confirmed.
 - **[Likely]** means the structure and the regime agree, and the setup type has a clear invalidation.
 - **[Guessing]** covers counter-trend trades, thin feeds, coins with no news context, and anything going into a major event.
+
+## Quality grade (five checks)
+
+Grade every setup before it is sent. Each check is pass or fail; record them in `quality.checks`.
+
+| Check | Passes when |
+|---|---|
+| `trend` | The trade is with the 4h swing structure (HH/HL for a buy, LH/LL for a sell), or is a range-edge fade with the range clearly intact |
+| `market` | The wider market agrees: BTC's direction for crypto, the dollar and rates for FX, risk-on or risk-off for indices and gold |
+| `level` | The entry sits on a tested level: a flipped support/resistance zone, a range edge, or a breakout retest |
+| `rr` | Reward to TP1 is at least 2R |
+| `sentiment` | The market's sentiment label agrees with the side (Bullish for a buy, Bearish for a sell) and no tier-1 event falls inside the hold without a close-before rule |
+
+Grade A = 5 of 5, grade B = 4 of 5. Below 4 it goes on the watchlist only. A grade is a quality bar, not a probability: don't describe an A as "85% likely".
+
+## Scaling out with three targets
+
+Close half at TP1 and move the stop to entry. Close another quarter at TP2. Let the last quarter run to TP3, or close it at the setup's time stop.

@@ -2,7 +2,7 @@
 name: market-scanner
 description: Scan every Vembit market (crypto, forex, gold/oil/commodities, indices) for tradeable setups and write each one up with entry, stop loss, take-profit levels, risk/reward, position size and the reason for the trade, then push colour-coded BUY/SELL alerts to the user's phone (ntfy) and update their signal board dashboard. Also used by the hourly scheduled scan. Use this whenever the user asks which coins could pump, what to trade now, for entries/TP/SL, a market scan, trade signals, forex or crypto analysis for an entry, or "check all coins", even if they don't say "scan" or name Vembit. Never places a trade without explicit confirmation.
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 # Market scanner (Vembit)
@@ -44,10 +44,15 @@ The rules are in `references/setup-rules.md`. Read it before writing levels. In 
 
 - **Entry** comes from structure: a retest of the breakout or breakdown level, or a stop order beyond the range edge. Avoid market-chasing an extended candle.
 - **Stop loss** goes beyond the level that invalidates the idea, plus a buffer of 0.25–0.5 × ATR. Never set a stop from a percentage alone.
-- **TP1 and TP2 are both required** and sit at the next two structure levels. TP3 is optional, for momentum runners. If there is no clean second level, it isn't a setup yet: put it on the watchlist.
+- **TP1, TP2 and TP3** sit at the next three structure levels (use the daily chart for TP3). TP1 and TP2 are required; TP3 is the runner and should be given whenever a real level exists. If there is no clean second level, it isn't a setup yet: put it on the watchlist.
 - **Discard** any setup with less than 1.5R to TP1. A good chart with bad R:R is not a trade.
+- **Grade every setup** with the five checks in `references/setup-rules.md` (trend, market, level, R:R 2+, sentiment). Grade A passes 5 of 5, grade B 4 of 5. Anything below 4 goes to the watchlist, not to the user's phone.
 - **Size:** `lots = risk_usd / (|entry − SL| × contractSize)`. Get `contractSize`, `minLots` and `lotStep` from `list_markets`, and round down to `lotStep`. The default risk is 1% of equity. If equity is 0, show the size per $10 risked.
 - **Leverage:** Vembit offers up to 1000x. Recommend ≤10x for crypto and ≤20x for FX/metals. Say why: at 100x a 1% move against you wipes the margin, and normal 4h noise on alts is 2–5%.
+
+### Accuracy requests
+
+Users will ask for "85% accuracy" or "only winning trades". Never promise a win rate. No method delivers one, and a high win rate is easy to fake with tiny targets and wide stops, which loses money. Say so plainly, then offer what is real: stricter grading (send only A and B), and the measured track record in every summary.
 
 ## 3b. Sentiment (every scan)
 
@@ -96,7 +101,9 @@ Every setup must carry a short **reason** (one sentence: the trade idea) and a f
 **a. Write the scan file.** Save it as JSON in the shape of `assets/latest-scan.json`:
 - `scan_time` and `regime`
 - `next_event`
-- `setups[]`, each with `symbol`, `side` (BUY/SELL), `type`, `entry`, `sl`, `tp[]` (at least 2), `rr[]`, `size_per_10`, `sentiment` (`label`, `score`), `reason`, `analysis` (`chart`, `news`, `sentiment`, `risk`, `plan`), `invalid` and `confidence`
+- `setups[]`, each with `symbol`, `side` (BUY/SELL), `type`, `entry`, `sl`, `tp[]` (TP1-TP3; at least 2), `rr[]`, `size_per_10`, `sentiment` (`label`, `score`), `quality` (`grade`, `checks` with true/false for `trend`, `market`, `level`, `rr`, `sentiment`), `reason`, `analysis` (`chart`, `news`, `sentiment`, `risk`, `plan`), `invalid` and `confidence`
+- `removed[]`: setups dropped since the last scan, each with `symbol`, `side` and `why` (stopped out, hit TP1 without filling, cancel condition, grade fell below B)
+- `track_record[]`: a few short lines counting every setup since tracking began: won (TP1 hit after a fill), lost (stop hit after a fill), open, missed (TP1 hit without a fill), expired. Carry it forward and update it each scan; never reset it to look better
 - `sentiment[]`: the anchor list from 3b, each with `symbol`, `price`, `label`, `score` and `why`
 - `watchlist[]`
 - `events[]` (`when`/`what`)
@@ -110,9 +117,11 @@ python3 scripts/ntfy_notify.py --topic vembit-signals-32bzvtiqz1mr --setups <sca
 ```
 
 Each run, it sends:
-- a high-priority card for each **new or changed** setup: green circle for BUY, red circle for SELL, TP2 in the title, then entry, SL, TP1/TP2, R:R, size, sentiment, the full "why this trade" breakdown, the cancel condition and confidence;
-- one quiet low-priority summary of everything active, plus anything removed since the last scan;
-- a sentiment digest (green/red/white dot per market, score and why) whenever any label changed since the last run, with the changes listed first.
+- a high-priority card for each **new or changed** setup: side, symbol and grade in the title, then entry, stop (with % risk), TP1/TP2/TP3 with R multiples, sentiment, the five checks, size, the "why take it" breakdown, the cancel condition and confidence;
+- one quiet low-priority summary: a 4-line block per setup (side, grade, entry/SL, TPs, sentiment), what was removed and why, the watchlist, the track record and the market regime;
+- a sentiment report (dot, score, a 10-square bar and the why per market) when any label changed, or every 4 hours.
+
+The layout is plain text with short lines and dividers. Don't switch it to Markdown: the iOS ntfy app shows the raw symbols.
 
 Unchanged setups are not re-sent. The state for this is kept in the `<topic>-state` ntfy topic. Add `--all` to force every card. The script paces its posts and backs off when ntfy.sh rate-limits it (HTTP 429).
 
@@ -127,7 +136,7 @@ When run by the hourly scheduled task, nobody is watching, so keep it lean and d
 - Pull 4h candles for **at most 10 markets**: the current setups' symbols plus the strongest new candidates.
 - Do one web search for fresh headlines only if a setup's market moved more than 3% since the last scan.
 - Keep a still-valid setup **with the same numbers**, so the user isn't re-pinged.
-- Drop a setup whose stop or "invalid if" condition printed.
+- Drop a setup whose stop or "invalid if" condition printed, or that hit TP1 without filling. Re-grade the rest and drop any that fall below B. List every drop in `removed[]` with its reason, and update `track_record[]` (1h candles since the last scan show whether an entry filled).
 - Within 2h of a tier-1 event, send no new FX, gold or index setups.
 - Never trade. Commit nothing to git.
 
