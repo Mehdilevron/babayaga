@@ -19,10 +19,13 @@ forex and US stocks. Uses Dubai time (UTC+4). Reads short, simple English best.
 ## Active setups
 | Name | What |
 |------|------|
-| **8 AM report** | Scheduled task "Daily pre-market trading report", 8:02 AM New York, Mon-Fri. Runs `scripts/daily_report.py`: 3 ntfy messages (plan, forex & gold + 7-day news, stocks) |
-| **RSI(2) alert** | Scheduled task "RSI(2) close alert", 3:40 PM New York, Mon-Fri. Runs `scripts/rsi2_alert.py` |
-| **Setup alerts** | `tradingview/setup_alerts.pine` (ICT 4-step + ORB 8:30), one TradingView alert, sent to ntfy by webhook |
-| **80% filter** | The 8 AM report shows buy/sell levels only with 80%+ past wins on 15+ trades (owner's request), so it is usually empty |
+| **Morning report** | Scheduled task "Daily pre-market trading report", 8:32 AM Dubai, Mon-Fri. Runs `scripts/daily_report.py`: 3 ntfy messages (today's entries, forex & gold + 7-day news, stocks) |
+| **RSI(2) alert** | Scheduled task "RSI(2) morning alert", 8:44 AM Dubai, Tue-Sat. Runs `scripts/rsi2_alert.py --at-open`: act at the next US open |
+| **Setup alerts** | `tradingview/setup_alerts.pine` (ICT 4-step + ORB 8:30), one TradingView alert. To reach ntfy it needs a webhook (paid TradingView plan); not confirmed working |
+| **Entries** | Every setup is sent with entry, stop, target and its 2-year record; ✅ marks ones that made money. The 80% filter was dropped on 2026-12-08: it blocked every entry and the owner wants entries |
+
+Times moved to the Dubai morning on 2026-12-08: the owner said the New York-timed reports arrived too late.
+Yahoo's gold futures (GC=F) are 10 minutes delayed; forex and PAXG-USD are live.
 
 ## Terms
 | Term | Meaning |
