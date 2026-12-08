@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vembit signal board</title>
-<meta name="claude:search" content="A trading signal board of buy and sell setups, each shown as an order ticket with a green buy or red sell band, entry, stop loss and take-profit levels, risk to reward, and the reason for the trade. A price ladder on every ticket shows the risk zone in red and the reward zone in green, with the live price marked. Also a watchlist and an event calendar. Similar to a broker's trade idea feed or a signals channel.">
+<meta name="claude:search" content="A trading signal board of buy and sell setups, each shown as an order ticket with a green buy or red sell band, entry, stop loss and take-profit levels, risk to reward, and the reason for the trade. A price ladder on every ticket shows the risk zone in red and the reward zone in green, with the live price marked. A market sentiment panel rates each pair from bearish to bullish with the reason, and each ticket explains the trade through chart, news, sentiment, risk and plan. Also a watchlist and an event calendar. Similar to a broker's trade idea feed or a signals channel.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -63,6 +63,20 @@ h1{font-size:clamp(32px,4.5vw,48px);line-height:1.05;margin:0;font-weight:700}
 .why{margin:10px 16px 0;font-size:15px}
 .why b,.inv b{font-weight:600}
 .inv{margin:8px 16px 0;font-size:14px;color:var(--mute)}
+.an{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;margin:8px 0 0;font-size:14px;line-height:1.45}
+.an dt{font-weight:600;color:var(--mute)}
+.an dd{margin:0}
+.chip.bull{border-color:var(--buy);color:var(--buy)}.chip.bear{border-color:var(--sell);color:var(--sell)}
+.sentp{margin-top:22px}
+.srow{display:grid;grid-template-columns:7.5em 6.5em minmax(90px,180px) 2.6em minmax(0,1fr);gap:6px 14px;align-items:center;padding:8px 0;border-top:1px solid var(--line);font-size:15px}
+.srow:first-of-type{border-top:0}
+.srow b{font:700 16px/1.2 "Inter Tight",Inter,sans-serif}
+.lab{font-weight:600;white-space:nowrap}
+.lab.bull{color:var(--buy)}.lab.bear{color:var(--sell)}.lab.neu{color:var(--mute)}
+.gauge{position:relative;height:10px;border-radius:5px;background:linear-gradient(90deg,var(--sell),var(--line) 45%,var(--line) 55%,var(--buy))}
+.gauge i{position:absolute;top:-4px;width:4px;height:18px;border-radius:2px;background:var(--ink);transform:translateX(-2px)}
+.sc{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+.sw{color:var(--mute);font-size:14px}
 .ft{margin-top:auto;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between;padding:12px 16px 14px;font-size:13px}
 .chip{border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-weight:600}
 .st{color:var(--mute)}
@@ -78,7 +92,8 @@ h2{font-size:22px;margin:0 0 8px;line-height:1.2}
 .note{font-size:13px;color:var(--mute);margin:18px 0 0}
 .empty{grid-column:1/-1;padding:28px;text-align:center;background:var(--card);border:1px dashed var(--line);border-radius:6px}
 @media(max-width:820px){.grid{grid-template-columns:minmax(0,1fr)}.lower{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:600px){.top{grid-template-columns:minmax(0,1fr)}.stat{justify-content:flex-start}.stat div{text-align:left}.ev{grid-template-columns:minmax(0,1fr)}.ev dd{margin-bottom:6px}}
+@media(max-width:700px){.srow{grid-template-columns:7em minmax(0,1fr) 2.6em}.srow .gauge{grid-column:1/-1;grid-row:2}.srow .sw{grid-column:1/-1}}
+@media(max-width:600px){.an{grid-template-columns:minmax(0,1fr)}.an dd{margin-bottom:4px}.top{grid-template-columns:minmax(0,1fr)}.stat{justify-content:flex-start}.stat div{text-align:left}.ev{grid-template-columns:minmax(0,1fr)}.ev dd{margin-bottom:6px}}
 </style>
 </head>
 <body>
@@ -92,6 +107,7 @@ h2{font-size:22px;margin:0 0 8px;line-height:1.2}
     <p class="regime" id="regime"></p>
   </section>
   <section class="grid" id="grid" aria-live="polite"></section>
+  <section class="panel sentp"><h2>Market sentiment: 0 is very bearish, 100 very bullish</h2><div id="sent"></div></section>
   <section class="lower">
     <div class="panel"><h2>Watchlist: waiting for a trigger</h2><ul id="watch"></ul></div>
     <div class="panel"><h2>Event clock</h2><dl class="ev" id="events"></dl></div>
@@ -104,6 +120,9 @@ h2{font-size:22px;margin:0 0 8px;line-height:1.2}
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const num=v=>typeof v==="number"&&isFinite(v)?v:parseFloat(v);
+const sk=l=>{l=String(l||"").toLowerCase();return l.startsWith("bull")?"bull":l.startsWith("bear")?"bear":"neu"};
+const AN=[["chart","Chart"],["news","News / macro"],["sentiment","Sentiment"],["risk","Risk"],["plan","Plan"]];
+const an=a=>a&&typeof a==="object"?`<dl class="an">${AN.filter(([k])=>a[k]).map(([k,n])=>`<dt>${n}</dt><dd>${esc(a[k])}</dd>`).join("")}</dl>`:"";
 const fmt=v=>{const n=num(v);if(!isFinite(n))return esc(v);const a=Math.abs(n);const d=a>=1000?1:a>=100?2:a>=10?3:a>=1?4:a>=0.01?5:7;return String(+n.toFixed(d))};
 let scan=null,prices={},liveAt=null,watch=null,watchKey="";
 
@@ -149,9 +168,9 @@ function ticket(s){
     ${tp.map((t,i)=>`<div class="t"><dt>Take profit ${i+1}</dt><dd>${fmt(t)}</dd></div>`).join("")}
     <div><dt>Size per $10 risk</dt><dd style="white-space:normal;font-size:15px">${esc(s.size_per_10||"–")}</dd></div>
   </dl>
-  <p class="why"><b>Why this trade:</b> ${esc(s.reason)}</p>
+  <div class="why"><b>Why this trade:</b> ${esc(s.reason)}${an(s.analysis)}</div>
   <p class="inv"><b>Cancel if:</b> ${esc(s.invalid)}</p>
-  <footer class="ft"><span class="chip">Confidence: ${esc(s.confidence||"–")}</span><span class="${cls}">${esc(st)}</span></footer>
+  <footer class="ft"><span><span class="chip">Confidence: ${esc(s.confidence||"–")}</span> ${s.sentiment?`<span class="chip ${sk(s.sentiment.label)}">Sentiment: ${esc(s.sentiment.label)} ${esc(s.sentiment.score??"")}</span>`:""}</span><span class="${cls}">${esc(st)}</span></footer>
 </article>`;
 }
 
@@ -163,6 +182,8 @@ function render(){
   $("regime").textContent=scan.regime?("Regime: "+scan.regime+(scan.next_event?"  Next: "+scan.next_event+".":"")):"";
   $("stat").innerHTML=`<div><b class="g">${nb}</b><span>buy setups</span></div><div><b class="r">${ss.length-nb}</b><span>sell setups</span></div>`;
   $("grid").innerHTML=ss.length?ss.map(ticket).join(""):`<div class="empty">No setup passes the filters this hour. Standing aside is a position.</div>`;
+  const se=Array.isArray(scan.sentiment)?scan.sentiment.filter(m=>m&&m.symbol):[];
+  $("sent").innerHTML=se.length?se.map(m=>{const sc=Math.max(0,Math.min(100,num(m.score)||50));return`<div class="srow"><b>${esc(m.symbol)}</b><span class="lab ${sk(m.label)}">${esc(m.label)}</span><span class="gauge" role="img" aria-label="${esc(m.label)} ${sc} of 100"><i style="left:${sc}%"></i></span><span class="sc">${sc}</span><span class="sw">${esc(m.why)}</span></div>`}).join(""):'<p class="sw">No sentiment readings in this scan.</p>';
   $("watch").innerHTML=(scan.watchlist||[]).map(w=>`<li>${esc(w)}</li>`).join("")||"<li>Nothing close to a trigger.</li>";
   $("events").innerHTML=(scan.events||[]).map(e=>`<dt>${esc(e.when)}</dt><dd>${esc(e.what)}</dd>`).join("")||"<dt>–</dt><dd>No events listed.</dd>";
   startPrices(ss.map(s=>s.symbol));

@@ -7,9 +7,11 @@ Usage:
 What it sends each run:
   * one HIGH-priority card per setup that is NEW or CHANGED since the last run:
     green circle for BUY, red circle for SELL, with entry/SL/TPs, R:R, size, reason,
-    invalidation and confidence. Unchanged setups are not re-sent (no spam).
+    sentiment, the full "why this trade" analysis, invalidation and confidence.
+    Unchanged setups are not re-sent (no spam).
   * one LOW-priority summary of all active setups (always), so the hourly
     analysis arrives quietly even when nothing changed.
+  * one sentiment digest whenever any market's sentiment label changed.
 State (fingerprints of the last run) is kept in the companion topic
 "<TOPIC>-state", which ntfy caches for ~12h. The user does not subscribe to it.
 
@@ -50,18 +52,19 @@ def fingerprint(s):
 
 
 def get_state(server, topic):
+    """Return (fingerprints, sentiment labels) from the last run, kept in <topic>-state."""
     url = f"{server}/{topic}-state/json?poll=1&since=12h"
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=15) as r:
             lines = [l for l in r.read().decode().splitlines() if l.strip()]
-        msgs = [json.loads(l) for l in lines]
-        msgs = [m for m in msgs if m.get("event") == "message"]
+        msgs = [m for m in (json.loads(l) for l in lines) if m.get("event") == "message"]
         if not msgs:
-            return set()
-        return set(json.loads(msgs[-1]["message"]).get("fps", []))
+            return set(), {}
+        st = json.loads(msgs[-1]["message"])
+        return set(st.get("fps", [])), dict(st.get("sent", {}))
     except Exception as e:  # state is a convenience; never block alerts on it
         print(f"warn: could not read state: {e}", file=sys.stderr)
-        return set()
+        return set(), {}
 
 
 def publish(server, payload, dry):
@@ -84,24 +87,37 @@ def publish(server, payload, dry):
     return False
 
 
+DOT = {"bullish": "\U0001F7E2", "bearish": "\U0001F534"}
+
+
+def dot(label):
+    return DOT.get(str(label).lower(), "\u26AA")
+
+
 def card(s, topic, click):
     buy = s["side"].upper() == "BUY"
-    tps = " / ".join(fmt(t) for t in s.get("tp", []))
+    tp = s.get("tp", [])
     rr = " / ".join(fmt(r) for r in s.get("rr", []))
+    sen = s.get("sentiment") or {}
+    a = s.get("analysis") or {}
     lines = [
-        f"Entry: {fmt(s['entry'])} ({s.get('type', 'limit')})",
+        f"Entry: {fmt(s['entry'])} ({s.get('type', 'limit')} order)",
         f"Stop loss: {fmt(s['sl'])}",
-        f"Take profit: {tps}",
-        f"R:R  {rr}" + (f"   |   Size per $10 risk: {s['size_per_10']}" if s.get("size_per_10") else ""),
-        "",
-        f"WHY: {s.get('reason', '')}",
-        f"INVALID IF: {s.get('invalid', '')}",
-        f"Confidence: {s.get('confidence', '')}",
     ]
+    lines += [f"Take profit {i + 1}: {fmt(t)}" for i, t in enumerate(tp)]
+    lines.append(f"R:R {rr}" + (f"  |  Size per $10 risk: {s['size_per_10']}" if s.get("size_per_10") else ""))
+    if sen:
+        lines.append(f"Sentiment: {dot(sen.get('label'))} {sen.get('label', '')} ({sen.get('score', '-')}/100)")
+    lines += ["", "WHY THIS TRADE", s.get("reason", "")]
+    for key, name in (("chart", "Chart"), ("news", "News / macro"), ("sentiment", "Sentiment"),
+                      ("risk", "Risk"), ("plan", "Plan")):
+        if a.get(key):
+            lines.append(f"\u2022 {name}: {a[key]}")
+    lines += ["", f"CANCEL IF: {s.get('invalid', '')}", f"Confidence: {s.get('confidence', '')}"]
     p = {
         "topic": topic,
-        "title": f"{'BUY' if buy else 'SELL'} {s['symbol']} @ {fmt(s['entry'])}",
-        "message": "\n".join(lines),
+        "title": f"{'BUY' if buy else 'SELL'} {s['symbol']} @ {fmt(s['entry'])}  |  TP2 {fmt(tp[-1]) if tp else '-'}",
+        "message": "\n".join(lines)[:3900],
         "tags": ["green_circle", "chart_with_upwards_trend"] if buy else ["red_circle", "chart_with_downwards_trend"],
         "priority": 4,
     }
@@ -113,28 +129,47 @@ def card(s, topic, click):
 def summary(d, topic, click, new_count, dropped):
     rows = []
     for s in d.get("setups", []):
-        dot = "\U0001F7E2" if s["side"].upper() == "BUY" else "\U0001F534"
-        tp1 = fmt(s["tp"][0]) if s.get("tp") else "-"
-        rows.append(f"{dot} {s['side'].upper()} {s['symbol']}  {fmt(s['entry'])} / SL {fmt(s['sl'])} / TP {tp1}")
+        tp = s.get("tp", [])
+        tps = " / ".join(fmt(t) for t in tp[:2]) or "-"
+        rows.append(f"{dot('bullish' if s['side'].upper() == 'BUY' else 'bearish')} {s['side'].upper()} {s['symbol']}  "
+                    f"{fmt(s['entry'])} | SL {fmt(s['sl'])} | TP {tps}")
     if not rows:
         rows.append("No setup passes the filters this hour. Stand aside.")
     if dropped:
-        rows.append("")
-        rows.append("Removed since last scan: " + ", ".join(sorted(dropped)))
+        rows += ["", "Removed since last scan: " + ", ".join(sorted(dropped))]
     if d.get("watchlist"):
-        rows.append("")
-        rows.append("Watch: " + " | ".join(d["watchlist"][:4]))
+        rows += ["", "Watch: " + " | ".join(d["watchlist"][:4])]
     if d.get("regime"):
-        rows.append("")
-        rows.append("Regime: " + d["regime"])
+        rows += ["", "Regime: " + d["regime"]]
     if d.get("next_event"):
         rows.append("Next event: " + d["next_event"])
     p = {
         "topic": topic,
         "title": f"Scan {d.get('scan_time', '')}: {len(d.get('setups', []))} setups, {new_count} new",
-        "message": "\n".join(rows),
+        "message": "\n".join(rows)[:3900],
         "tags": ["bar_chart"],
         "priority": 2,
+    }
+    if click:
+        p["click"] = click
+    return p
+
+
+def sentiment_digest(d, topic, click, prev_sent):
+    rows, changed = [], []
+    for m in d.get("sentiment", []):
+        lab = m.get("label", "")
+        if prev_sent.get(m["symbol"]) not in (None, lab):
+            changed.append(f"{m['symbol']} {prev_sent[m['symbol']]} -> {lab}")
+        rows.append(f"{dot(lab)} {m['symbol']} {lab} {m.get('score', '-')}/100: {m.get('why', '')}")
+    if changed:
+        rows = ["Changed: " + "; ".join(changed), ""] + rows
+    p = {
+        "topic": topic,
+        "title": f"Market sentiment {d.get('scan_time', '')}",
+        "message": "\n".join(rows)[:3900],
+        "tags": ["thermometer"],
+        "priority": 3,
     }
     if click:
         p["click"] = click
@@ -153,19 +188,23 @@ def main():
 
     with open(a.setups, encoding="utf-8") as f:
         d = json.load(f)
-    prev = set() if a.all else get_state(a.server, a.topic)
+    prev, prev_sent = (set(), {}) if a.all else get_state(a.server, a.topic)
     cur = {fingerprint(s): s for s in d.get("setups", [])}
     new = [s for fp, s in cur.items() if fp not in prev]
     prev_syms = {fp.split("|")[0] + " " + fp.split("|")[1] for fp in prev}
     cur_syms = {fp.split("|")[0] + " " + fp.split("|")[1] for fp in cur}
     dropped = prev_syms - cur_syms
+    cur_sent = {m["symbol"]: m.get("label", "") for m in d.get("sentiment", [])}
 
     ok = True
     for s in new:
         ok &= publish(a.server, card(s, a.topic, a.click), a.dry_run)
     ok &= publish(a.server, summary(d, a.topic, a.click, len(new), dropped), a.dry_run)
+    if cur_sent and cur_sent != prev_sent:
+        ok &= publish(a.server, sentiment_digest(d, a.topic, a.click, prev_sent), a.dry_run)
     if not a.dry_run:
-        publish(a.server, {"topic": f"{a.topic}-state", "message": json.dumps({"fps": sorted(cur)}), "priority": 1}, False)
+        publish(a.server, {"topic": f"{a.topic}-state", "priority": 1,
+                           "message": json.dumps({"fps": sorted(cur), "sent": cur_sent})}, False)
     print(f"sent {len(new)} new card(s) + summary; dropped={sorted(dropped)}; ok={ok}")
     return 0 if ok else 1
 
