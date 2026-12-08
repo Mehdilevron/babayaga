@@ -1,0 +1,89 @@
+---
+name: market-scanner
+description: Scan every Vembit market (crypto, forex, gold/oil/commodities, indices) for tradeable setups and write each one up with entry, stop loss, take-profit levels, risk/reward and position size, then push the top setups to the user's phone. Use this whenever the user asks which coins could pump, what to trade now, for entries/TP/SL, a market scan, trade signals, forex or crypto analysis for an entry, or "check all coins", even if they don't say "scan" or name Vembit. Never places a trade without explicit confirmation.
+metadata:
+  version: "1.0.0"
+---
+
+# Market scanner (Vembit)
+
+The job is to turn ~120 live markets into a short list of trades that are worth taking. Each one needs an entry, a stop, targets, R:R and a size. It also needs an honest view of how likely it is to work.
+
+Nobody can reliably predict which coin will "pump very fast". What a scan can find are **conditions**: momentum with relative strength, clean breakouts or breakdowns, and stretched moves into known levels. Say this once, briefly. Then do the work properly instead of hedging every line.
+
+## 0. Preconditions (do these first, every run)
+
+1. `get_account`. If equity is 0, put that at the very top of the answer: the user cannot execute anything until they deposit. Still deliver the scan.
+2. Check the trading scope. If `apiKey.scopes` has no `trade`, the user can read setups but cannot place them from here.
+3. Note the UTC time. Candle `t` is Unix **milliseconds**, UTC. Forex, metals and index feeds have weekend gaps (Fri ~21:00 to Sun ~21:00 UTC). Crypto trades 24/7, and weekend crypto moves happen on thin liquidity.
+
+## 1. Shortlist from tickers (one call)
+
+Call `get_ticker` with no symbols to get all markets in one call. Do not pull candles for everything, because each `get_candles` response costs ~4–12 KB of context. Rank the markets and pick **12–20** to chart:
+
+- **Momentum longs:** biggest 24h gainers whose price is in the top 20% of the 24h range (`(price-low)/(high-low) > 0.8`).
+- **Relative strength:** coins that are green or flat while BTC is red. These lead when the market turns.
+- **Weakness shorts:** the biggest losers sitting in the bottom 20% of their range, especially majors (ETH, SOL) that lag BTC.
+- **Always include the anchors:** BTCUSD, ETHUSD, XAUUSD, EURUSD, USDJPY, and one index (NAS100). The anchors tell you the regime even when they don't produce a trade.
+- For forex, 24h % changes are tiny (0.1–0.3%), so rank by position in range and by upcoming catalysts instead.
+
+## 2. Pull structure (4h candles)
+
+`get_candles(symbol, interval="4h", limit=40..60)`. 40 bars covers about 7 days, which is enough for swing levels. Use `limit=120` only for BTC, to see the larger regime.
+
+From each chart, read:
+- **Trend:** the sequence of swing highs and lows (HH/HL = up, LH/LL = down, otherwise range).
+- **Levels:** recent swing high and low, the range edges, and any **breakdown zone**. Old support that gave way becomes resistance, and old resistance becomes support. These flipped zones are the best places to fade.
+- **ATR (4h):** the average high–low range of the last ~10 bars. Use it to size stops, and as a sanity check on whether a target is reachable within a few days.
+- **Volume:** use it for crypto only. CFD feeds for metals, oil, gas and indices report near-zero or junk volume, so ignore it there.
+- **Spikes:** a single wick far outside the surrounding bars, on a thin feed (often NATGAS or exotic FX), is usually a bad print. Don't anchor stops to it.
+
+## 3. Build each setup
+
+The rules are in `references/setup-rules.md`. Read it before writing levels. In short:
+
+- **Entry** comes from structure: a retest of the breakout or breakdown level, or a stop order beyond the range edge. Avoid market-chasing an extended candle.
+- **Stop loss** goes beyond the level that invalidates the idea, plus a buffer of 0.25–0.5 × ATR. Never set a stop from a percentage alone.
+- **TP1 and TP2** sit at the next structure levels. TP3 is optional, for momentum runners.
+- **Discard** any setup with less than 1.5R to TP1. A good chart with bad R:R is not a trade.
+- **Size:** `lots = risk_usd / (|entry − SL| × contractSize)`. Get `contractSize`, `minLots` and `lotStep` from `list_markets`, and round down to `lotStep`. The default risk is 1% of equity. If equity is 0, show the size per $10 risked.
+- **Leverage:** Vembit offers up to 1000x. Recommend ≤10x for crypto and ≤20x for FX/metals. Say why: at 100x a 1% move against you wipes the margin, and normal 4h noise on alts is 2–5%.
+
+## 4. Event risk (don't skip)
+
+Before finalizing, check the macro calendar for the next 72h. Use a web search, or the `deep-research` skill if the user asked for deep research. The events to look for:
+
+- Central-bank decisions (Fed, ECB, BoE, BoJ, SNB, BoC, RBA), CPI, NFP, PPI and retail sales.
+- Crypto-specific events: ETF flows, token unlocks, exchange incidents.
+- Intervention zones, such as Japan's MoF around USDJPY 160–162.
+
+For any FX, gold or index setup with a stop under ~1 ATR, say whether it should be closed or avoided before a tier-1 event. Do not let a tight-stop trade sit through the Fed.
+
+## 5. Output format
+
+Lead with the 3–5 best setups. Use this table, with prices exactly as returned by `get_ticker`/`get_candles` (never from memory):
+
+| # | Market | Side | Entry | SL | TP1 / TP2 / TP3 | R:R (TP1/TP2) | Type | Invalid if | Confidence |
+|---|---|---|---|---|---|---|---|---|---|
+
+- **Type** is one of: limit (retest), stop (breakout or breakdown), or market.
+- **Invalid if** names the condition that kills the idea before the stop is hit, for example "4h close back below 1.30".
+- **Confidence** uses the tags [Certain], [Likely] or [Guessing], with one line saying why.
+
+Then give:
+1. **Regime in 3 lines:** BTC trend, the USD/rates picture, and risk-on or risk-off.
+2. **Event calendar** for the next 72h, in UTC.
+3. **Watchlist:** markets that are close to a setup but not there yet, with the trigger level for each.
+4. **Skipped and why:** one line covering the obvious names that didn't qualify. This stops the user from wondering whether you looked.
+
+## 6. Notify the phone
+
+If the user asked to be notified, call `PushNotification` with **one line under 200 characters**, top setups first. The format is `SYMBOL side entry/SL/TP1`. Example:
+
+`MORPHO L 1.31/1.265/1.376 | BCH L>191.2/186.8/197.5 | ETH S<1420/1462/1390 | FOMC Wed 19:00 UTC`
+
+If the result says the notification was not sent, tell the user why. Usually it was skipped because they are at the terminal, or Remote Control is off. Offer email to themselves through Gmail, which is only sent after they say yes, or Telegram if that connector is up. For recurring alerts, offer a scheduled task (`create_trigger`) that reruns this skill every 4h. Create it only if the user agrees.
+
+## 7. Execution guardrails
+
+This is real money. Never call `open_position`, `place_pending_order`, `close_all_positions` or `start_bot` on your own initiative. If the user wants to execute, restate the full order first: market, side, lots, margin, leverage, entry, TP, SL, approximate liquidation price, and the worst-case loss in USD. Wait for an explicit "yes", then call with `confirm: true`. Every order gets a stop loss. Do not open new positions while equity is 0, and do not use a size that risks more than the user stated.
