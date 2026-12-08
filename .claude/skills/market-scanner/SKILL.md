@@ -116,14 +116,9 @@ Prices are numbers, taken as the tools returned them.
 python3 scripts/ntfy_notify.py --topic vembit-signals-32bzvtiqz1mr --setups <scan.json> --click https://claude.ai/artifact/T832qr5ewReMwortRSqTyT
 ```
 
-Each run, it sends:
-- a high-priority card for each **new or changed** setup: side, symbol and grade in the title, then entry, stop (with % risk), TP1/TP2/TP3 with R multiples, sentiment, the five checks, size, the "why take it" breakdown, the cancel condition and confidence;
-- one quiet low-priority summary: a 4-line block per setup (side, grade, entry/SL, TPs, sentiment), what was removed and why, the watchlist, the track record and the market regime;
-- a sentiment report (dot, score, a 10-square bar and the why per market) when any label changed, or every 4 hours.
+Each run sends **one** notification, the full report. The user asked for everything together, not one alert per trade, so don't add per-trade alerts back. The report holds every trade (side, grade, entry, SL, TP1/TP2/TP3, sentiment, failed checks, why, risk, cancel condition), removals with reasons, sentiment for every tracked market, the watchlist, the track record and the market view. It fits under ntfy's ~4 KB limit by shedding detail in steps. Tapping it opens the dashboard, which carries the full five-part analysis. Priority is high when a trade is new or removed or a sentiment label flipped, and normal otherwise.
 
-The layout is plain text with short lines and dividers. Don't switch it to Markdown: the iOS ntfy app shows the raw symbols.
-
-Unchanged setups are not re-sent. The state for this is kept in the `<topic>-state` ntfy topic. Add `--all` to force every card. The script paces its posts and backs off when ntfy.sh rate-limits it (HTTP 429).
+The layout is plain text with short lines and dividers. Don't switch it to Markdown: the iOS ntfy app shows the raw symbols. Keep `reason` to one sentence and watchlist lines under 70 characters so the report stays complete.
 
 `PushNotification` (Claude app push) is the fallback if ntfy is unreachable.
 
