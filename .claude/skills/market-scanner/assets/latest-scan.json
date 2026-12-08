@@ -1,0 +1,42 @@
+{
+  "scan_time": "2026-12-08 12:52 UTC",
+  "regime": "BTC relief rally inside a downtrend (quantum scare crash Dec 3-5, ETFs still selling). Fed expected to hike Wed; CPI Thu.",
+  "next_event": "FOMC decision Wed Dec 9 19:00 UTC",
+  "setups": [
+    {"symbol": "BCHUSD", "side": "BUY", "type": "limit", "entry": 186.0, "sl": 182.8, "tp": [193.5, 197.5], "rr": [2.3, 3.6], "size_per_10": "0.62 lots",
+     "reason": "Strongest major coin: +28% off the Dec 5 low and green while ETH and SOL are red. Today's 191 breakout was rejected at 193.6, so the trade is buying the pullback into the 185.5-186.7 base it broke out from, not chasing.",
+     "invalid": "4h close below 183.6", "confidence": "Likely"},
+    {"symbol": "NEARUSD", "side": "BUY", "type": "limit", "entry": 2.94, "sl": 2.865, "tp": [3.13, 3.25], "rr": [2.5, 4.1], "size_per_10": "1.33 lots",
+     "reason": "Higher lows every day since the Dec 5 low (2.50 > 2.71 > 2.88) and a break of 3.035 today. Entry is the retest of the old 2.94-2.99 ceiling from above; targets are the Dec 4 breakdown zone.",
+     "invalid": "4h close below 2.88", "confidence": "Likely"},
+    {"symbol": "MORPHOUSD", "side": "BUY", "type": "limit", "entry": 1.335, "sl": 1.304, "tp": [1.40, 1.468], "rr": [2.1, 4.3], "size_per_10": "0.32 lots",
+     "reason": "Leading the relief rally on its fixed-rate lending rollout: five straight higher 4h closes and +13% in 24h. Too extended to chase, so buy the 1.33 flag low; TP1 is the Dec 5 high, TP2 the Dec 4 breakdown level.",
+     "invalid": "4h close below 1.30", "confidence": "Likely"},
+    {"symbol": "ETHUSD", "side": "SELL", "type": "limit", "entry": 1480, "sl": 1503, "tp": [1430, 1390], "rr": [2.2, 3.9], "size_per_10": "0.43 lots",
+     "reason": "Weakest major: each bounce stops lower (1518, 1485, 1467) and it lagged BTC on the bounce. Sell a rally into the 1475-1485 lower-high zone; targets are today's 1424 low and the 1390 shelf.",
+     "invalid": "4h close above 1500", "confidence": "Likely"},
+    {"symbol": "ZECUSD", "side": "SELL", "type": "limit", "entry": 790, "sl": 822, "tp": [725, 690], "rr": [2.0, 3.1], "size_per_10": "0.31 lots",
+     "reason": "ZEC was bought as a quantum-scare hedge (+40% in a day on Dec 3) and is unwinding as the scare fades: lower highs 868, 835, 815, 780. Sell the retest of 790. A fresh quantum headline can spike it, so keep size small.",
+     "invalid": "4h close above 815", "confidence": "Likely"},
+    {"symbol": "XAUUSD", "side": "BUY", "type": "limit", "entry": 3753, "sl": 3735, "tp": [3795, 3820], "rr": [2.3, 3.7], "size_per_10": "0.01 lot = $18 risk (minimum)",
+     "reason": "Gold has held a 3746-3822 range for three days, with central-bank dip buying behind it. Buy the bottom of the range before the Fed and close by Wed 18:30 UTC if TP1 has not hit.",
+     "invalid": "4h close below 3746", "confidence": "Likely"},
+    {"symbol": "USDJPY", "side": "SELL", "type": "limit", "entry": 161.05, "sl": 161.75, "tp": [159.95, 159.2], "rr": [1.6, 2.6], "size_per_10": "0.02 lots",
+     "reason": "161 is where Japan's finance ministry has threatened to intervene (it did so jointly with the US in July). A BoJ hike on Dec 18 is about 95% priced. The downside is lopsided if Tokyo acts, but nobody knows when.",
+     "invalid": "Daily close above 161.5", "confidence": "Guessing"}
+  ],
+  "watchlist": [
+    "BTCUSD: long only on a 4h close above 48,800 (target 50,000); sell the 50,000-51,100 zone",
+    "SOLUSD: short a retest of 61.8-62.3, SL 63.4, TP 58.7 (same bet as the ETH short)",
+    "MONUSD: long on a break above 0.00812, SL 0.00776, TP 0.0085",
+    "EURUSD: buy the 1.0800 zone, SL 1.0765, TP 1.0860, flat before FOMC"
+  ],
+  "events": [
+    {"when": "Wed Dec 9 14:45 UTC", "what": "Bank of Canada: +25 bp expected"},
+    {"when": "Wed Dec 9 19:00 UTC", "what": "FOMC: +25 bp to 4.00-4.25% priced; 2027 dots matter"},
+    {"when": "Thu Dec 10 13:30 UTC", "what": "US November CPI: read core m/m first"},
+    {"when": "Fri Dec 11", "what": "PUMP, APT, IO token unlocks"},
+    {"when": "Thu Dec 17", "what": "BoE ~12:00 and ECB 13:15 UTC"},
+    {"when": "Fri Dec 18", "what": "BoJ decision; quad witching"}
+  ]
+}

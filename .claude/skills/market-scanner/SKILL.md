@@ -1,6 +1,6 @@
 ---
 name: market-scanner
-description: Scan every Vembit market (crypto, forex, gold/oil/commodities, indices) for tradeable setups and write each one up with entry, stop loss, take-profit levels, risk/reward and position size, then push the top setups to the user's phone. Use this whenever the user asks which coins could pump, what to trade now, for entries/TP/SL, a market scan, trade signals, forex or crypto analysis for an entry, or "check all coins", even if they don't say "scan" or name Vembit. Never places a trade without explicit confirmation.
+description: Scan every Vembit market (crypto, forex, gold/oil/commodities, indices) for tradeable setups and write each one up with entry, stop loss, take-profit levels, risk/reward, position size and the reason for the trade, then push colour-coded BUY/SELL alerts to the user's phone (ntfy) and update their signal board dashboard. Also used by the hourly scheduled scan. Use this whenever the user asks which coins could pump, what to trade now, for entries/TP/SL, a market scan, trade signals, forex or crypto analysis for an entry, or "check all coins", even if they don't say "scan" or name Vembit. Never places a trade without explicit confirmation.
 metadata:
   version: "1.0.0"
 ---
@@ -76,13 +76,45 @@ Then give:
 3. **Watchlist:** markets that are close to a setup but not there yet, with the trigger level for each.
 4. **Skipped and why:** one line covering the obvious names that didn't qualify. This stops the user from wondering whether you looked.
 
-## 6. Notify the phone
+## 6. Deliver: scan file, phone (ntfy), dashboard
 
-If the user asked to be notified, call `PushNotification` with **one line under 200 characters**, top setups first. The format is `SYMBOL side entry/SL/TP1`. Example:
+Every setup must carry a **reason**: one or two plain sentences saying what the chart shows (trend, level, relative strength) and what the catalyst or news is. The user reads it on a phone to decide whether to act, so "breakout" alone is not a reason.
 
-`MORPHO L 1.31/1.265/1.376 | BCH L>191.2/186.8/197.5 | ETH S<1420/1462/1390 | FOMC Wed 19:00 UTC`
+**a. Write the scan file.** Save it as JSON in the shape of `assets/latest-scan.json`:
+- `scan_time` and `regime`
+- `next_event`
+- `setups[]`, each with `symbol`, `side` (BUY/SELL), `type`, `entry`, `sl`, `tp[]`, `rr[]`, `size_per_10`, `reason`, `invalid` and `confidence`
+- `watchlist[]`
+- `events[]` (`when`/`what`)
 
-If the result says the notification was not sent, tell the user why. Usually it was skipped because they are at the terminal, or Remote Control is off. Offer email to themselves through Gmail, which is only sent after they say yes, or Telegram if that connector is up. For recurring alerts, offer a scheduled task (`create_trigger`) that reruns this skill every 4h. Create it only if the user agrees.
+Prices are numbers, taken as the tools returned them.
+
+**b. Phone: ntfy app.** The user's ntfy topic is `vembit-signals-32bzvtiqz1mr`; they subscribe to it in the ntfy app. Run:
+
+```bash
+python3 scripts/ntfy_notify.py --topic vembit-signals-32bzvtiqz1mr --setups <scan.json> --click https://claude.ai/artifact/T832qr5ewReMwortRSqTyT
+```
+
+Each run, it sends:
+- a high-priority card for each **new or changed** setup: green circle for BUY, red circle for SELL, with entry, SL, TPs, R:R, size, the reason, the cancel condition and confidence;
+- one quiet low-priority summary of everything active, plus anything removed since the last scan.
+
+Unchanged setups are not re-sent. The state for this is kept in the `<topic>-state` ntfy topic. Add `--all` to force every card. The script paces its posts and backs off when ntfy.sh rate-limits it (HTTP 429).
+
+`PushNotification` (Claude app push) is the fallback if ntfy is unreachable.
+
+**c. Dashboard.** If the claude-artifacts tools are available, write the scan to the signal board's database. Use `db_write` with slug `d389104c-8081-4838-bf53-28e0d94c3ac2` and op `set` on path `scans/latest`, with the scan JSON as `data`. Read the document first with `db_get` and pass its version as `ifVersion`. The board shows green and red order tickets with a risk/reward ladder and live Vembit prices. Its source is `assets/signal-board.template.html`, built by injecting the scan JSON in place of `__SEED_JSON__`.
+
+## 6b. Scheduled (hourly) mode
+
+When run by the hourly scheduled task, nobody is watching, so keep it lean and deterministic:
+- Pull `get_ticker` once.
+- Pull 4h candles for **at most 10 markets**: the current setups' symbols plus the strongest new candidates.
+- Do one web search for fresh headlines only if a setup's market moved more than 3% since the last scan.
+- Keep a still-valid setup **with the same numbers**, so the user isn't re-pinged.
+- Drop a setup whose stop or "invalid if" condition printed.
+- Within 2h of a tier-1 event, send no new FX, gold or index setups.
+- Never trade. Commit nothing to git.
 
 ## 7. Execution guardrails
 
