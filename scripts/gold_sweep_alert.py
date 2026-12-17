@@ -12,9 +12,11 @@ target already worked out.
     python3 scripts/gold_sweep_alert.py --topic ... --test      # send a test ping
     python3 scripts/gold_sweep_alert.py --self-test             # verify the logic offline
 
-Run it every ~1-5 minutes (a VPS task, or a loop). It evaluates only the most
-recently CLOSED 5m bar and de-dupes via a small state file, so each real setup
-alerts once. Data: Yahoo 5m gold (GC=F); spot XAUUSD tracks it within a dollar.
+Run it every ~1-5 minutes (a VPS task, or a loop). It evaluates the most
+recently CLOSED 5m bars and de-dupes via a small state file, so each real setup
+alerts once. Price feed defaults to your **Exness MT5** terminal (XAUUSD — the
+exact price you trade), so the levels match your broker chart to the cent.
+(--source yahoo is a COMEX-futures fallback, ~$10 off — not for live entries.)
 READ-ONLY: it never places a trade — it tells you when YOUR setup is live.
 """
 
@@ -23,10 +25,15 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import sys
 import time
 import urllib.request
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+# Allow "python3 scripts/gold_sweep_alert.py" to import the babayaga package
+# (used by the MT5 feed) without installing it.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 UTC = dt.timezone.utc
 DUBAI = ZoneInfo("Asia/Dubai")
@@ -41,8 +48,50 @@ SESSIONS = {
 
 
 # ---------------------------------------------------------------- data
-def fetch_5m(symbol: str = "GC=F", days: int = 5) -> list[dict]:
-    """Yahoo 5-minute candles -> [{ts, o, h, l, c}], oldest first, no gaps."""
+def fetch_5m_mt5(symbol: str = "XAU/USD", suffix: str = "", bars: int = 1500) -> list[dict]:
+    """5-minute candles straight from the Exness MT5 terminal (the price you
+    actually trade). Requires MetaTrader5 + a logged-in terminal (the VPS).
+
+    MT5 stamps bars in the BROKER'S server time, not UTC. We detect the offset
+    from the newest bar vs real now and shift to true UTC, so the session
+    windows below line up correctly whatever Exness's server timezone is.
+    """
+    import os
+    from babayaga.integration.exness import load_mt5, to_mt5_symbol
+
+    mt5 = load_mt5()
+    login = os.environ.get("EXNESS_LOGIN")
+    pw = os.environ.get("EXNESS_PASSWORD")
+    srv = os.environ.get("EXNESS_SERVER")
+    ok = (mt5.initialize(login=int(login), password=pw, server=srv)
+          if (login and pw and srv) else mt5.initialize())
+    if not ok:
+        raise RuntimeError(f"MT5 initialize failed: {mt5.last_error()}. Open "
+                           "MetaTrader 5, log into Exness, enable Algo Trading.")
+    sym = to_mt5_symbol(symbol, suffix)
+    sel = getattr(mt5, "symbol_select", None)
+    if sel:
+        sel(sym, True)
+    tf = getattr(mt5, "TIMEFRAME_M5", 5)
+    rates = mt5.copy_rates_from_pos(sym, tf, 0, bars)
+    if rates is None or len(rates) == 0:
+        raise RuntimeError(f"No MT5 data for {sym}. Check the symbol/suffix "
+                           f"(e.g. XAUUSDm) is in Market Watch.")
+    out = [{"ts": int(r["time"]), "o": float(r["open"]), "h": float(r["high"]),
+            "l": float(r["low"]), "c": float(r["close"])} for r in rates]
+    out.sort(key=lambda b: b["ts"])
+    # Normalise broker server time -> UTC (offset rounded to the nearest hour).
+    offset_h = round((out[-1]["ts"] - time.time()) / 3600.0)
+    if offset_h:
+        for b in out:
+            b["ts"] -= offset_h * 3600
+    return out
+
+
+def fetch_5m_yahoo(symbol: str = "GC=F", days: int = 5) -> list[dict]:
+    """Yahoo 5-minute candles (COMEX gold FUTURES) -> oldest first. FALLBACK
+    ONLY: this is ~$8-12 away from Exness spot XAUUSD, so levels will not match
+    your broker chart. Use --source mt5 for real trading."""
     url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
            f"?interval=5m&range={days}d")
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -59,6 +108,15 @@ def fetch_5m(symbol: str = "GC=F", days: int = 5) -> list[dict]:
         out.append({"ts": int(t), "o": o, "h": h, "l": l, "c": c})
     out.sort(key=lambda b: b["ts"])
     return out
+
+
+def fetch_5m(source: str = "mt5", symbol: str = "XAU/USD", suffix: str = "") -> list[dict]:
+    """Dispatch to the chosen price feed. Default MT5 = your Exness execution."""
+    if source == "mt5":
+        return fetch_5m_mt5(symbol, suffix)
+    if source == "yahoo":
+        return fetch_5m_yahoo()
+    raise ValueError(f"unknown source {source!r} (use 'mt5' or 'yahoo')")
 
 
 # ---------------------------------------------------------------- levels
@@ -173,8 +231,9 @@ def send_ntfy(topic: str, title: str, text: str, tags: str = "dart,chart") -> in
 
 # ---------------------------------------------------------------- run
 def run_once(topic: str, *, min_sweep: float, max_age_min: float, state_path: str,
-             dry_run: bool, lookback: int = 2) -> str:
-    bars = fetch_5m()
+             dry_run: bool, lookback: int = 2, source: str = "mt5",
+             symbol: str = "XAU/USD", suffix: str = "") -> str:
+    bars = fetch_5m(source, symbol, suffix)
     if len(bars) < 20:
         return "not enough data"
     now_ts = int(time.time())
@@ -251,6 +310,11 @@ def main() -> int:
                     help="how many recent closed 5m bars to scan each run")
     ap.add_argument("--state", default="/tmp/gold_sweep_state.json",
                     help="dedupe state file")
+    ap.add_argument("--source", default="mt5", choices=("mt5", "yahoo"),
+                    help="price feed: 'mt5' = your Exness terminal (exact, default); "
+                         "'yahoo' = COMEX futures fallback (~$10 off, not for trading)")
+    ap.add_argument("--symbol", default="XAU/USD", help="instrument (MT5 source)")
+    ap.add_argument("--suffix", default="", help="Exness symbol suffix, e.g. m for XAUUSDm")
     ap.add_argument("--test", action="store_true", help="send one test ping and exit")
     ap.add_argument("--dry-run", action="store_true", help="print, don't send")
     ap.add_argument("--self-test", action="store_true", help="verify logic offline")
@@ -273,7 +337,8 @@ def main() -> int:
     while True:
         try:
             print(run_once(a.topic, min_sweep=a.min_sweep, max_age_min=a.max_age,
-                           state_path=a.state, dry_run=a.dry_run, lookback=a.lookback))
+                           state_path=a.state, dry_run=a.dry_run, lookback=a.lookback,
+                           source=a.source, symbol=a.symbol, suffix=a.suffix))
         except Exception as exc:  # noqa: BLE001 - keep the loop alive
             print(f"check failed: {exc}")
         if a.loop <= 0:
