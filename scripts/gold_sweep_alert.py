@@ -110,13 +110,40 @@ def fetch_5m_yahoo(symbol: str = "GC=F", days: int = 5) -> list[dict]:
     return out
 
 
-def fetch_5m(source: str = "mt5", symbol: str = "XAU/USD", suffix: str = "") -> list[dict]:
+def fetch_5m_file(path: str) -> list[dict]:
+    """Read 5m candles from a JSON file (e.g. saved from Vembit get_candles).
+
+    Accepts either a list of candles or {"candles":[...]}, where each candle is
+    {t|ts|time: <unix ms or s>, o, h, l, c}. Timestamps in ms are converted to
+    seconds. Oldest-first after sorting. Lets a no-VPS cloud Routine feed in a
+    spot gold feed (Vembit/TradingView-style) that's close to Exness.
+    """
+    raw = json.loads(Path(path).read_text())
+    rows = raw.get("candles", raw) if isinstance(raw, dict) else raw
+    out = []
+    for r in rows:
+        t = r.get("t", r.get("ts", r.get("time")))
+        if t is None:
+            continue
+        t = int(t)
+        if t > 10_000_000_000:  # milliseconds -> seconds
+            t //= 1000
+        out.append({"ts": t, "o": float(r["o"]), "h": float(r["h"]),
+                    "l": float(r["l"]), "c": float(r["c"])})
+    out.sort(key=lambda b: b["ts"])
+    return out
+
+
+def fetch_5m(source: str = "mt5", symbol: str = "XAU/USD", suffix: str = "",
+             candles_file: str = "") -> list[dict]:
     """Dispatch to the chosen price feed. Default MT5 = your Exness execution."""
     if source == "mt5":
         return fetch_5m_mt5(symbol, suffix)
     if source == "yahoo":
         return fetch_5m_yahoo()
-    raise ValueError(f"unknown source {source!r} (use 'mt5' or 'yahoo')")
+    if source == "file":
+        return fetch_5m_file(candles_file)
+    raise ValueError(f"unknown source {source!r} (use 'mt5', 'yahoo' or 'file')")
 
 
 # ---------------------------------------------------------------- levels
@@ -232,8 +259,8 @@ def send_ntfy(topic: str, title: str, text: str, tags: str = "dart,chart") -> in
 # ---------------------------------------------------------------- run
 def run_once(topic: str, *, min_sweep: float, max_age_min: float, state_path: str,
              dry_run: bool, lookback: int = 2, source: str = "mt5",
-             symbol: str = "XAU/USD", suffix: str = "") -> str:
-    bars = fetch_5m(source, symbol, suffix)
+             symbol: str = "XAU/USD", suffix: str = "", candles_file: str = "") -> str:
+    bars = fetch_5m(source, symbol, suffix, candles_file)
     if len(bars) < 20:
         return "not enough data"
     now_ts = int(time.time())
@@ -310,11 +337,13 @@ def main() -> int:
                     help="how many recent closed 5m bars to scan each run")
     ap.add_argument("--state", default="/tmp/gold_sweep_state.json",
                     help="dedupe state file")
-    ap.add_argument("--source", default="mt5", choices=("mt5", "yahoo"),
+    ap.add_argument("--source", default="mt5", choices=("mt5", "yahoo", "file"),
                     help="price feed: 'mt5' = your Exness terminal (exact, default); "
-                         "'yahoo' = COMEX futures fallback (~$10 off, not for trading)")
+                         "'yahoo' = COMEX futures fallback (~$10 off); 'file' = a saved "
+                         "candles JSON (e.g. Vembit spot gold, for a no-VPS cloud run)")
     ap.add_argument("--symbol", default="XAU/USD", help="instrument (MT5 source)")
     ap.add_argument("--suffix", default="", help="Exness symbol suffix, e.g. m for XAUUSDm")
+    ap.add_argument("--candles", default="", help="candles JSON path (--source file)")
     ap.add_argument("--test", action="store_true", help="send one test ping and exit")
     ap.add_argument("--dry-run", action="store_true", help="print, don't send")
     ap.add_argument("--self-test", action="store_true", help="verify logic offline")
@@ -338,7 +367,8 @@ def main() -> int:
         try:
             print(run_once(a.topic, min_sweep=a.min_sweep, max_age_min=a.max_age,
                            state_path=a.state, dry_run=a.dry_run, lookback=a.lookback,
-                           source=a.source, symbol=a.symbol, suffix=a.suffix))
+                           source=a.source, symbol=a.symbol, suffix=a.suffix,
+                           candles_file=a.candles))
         except Exception as exc:  # noqa: BLE001 - keep the loop alive
             print(f"check failed: {exc}")
         if a.loop <= 0:
