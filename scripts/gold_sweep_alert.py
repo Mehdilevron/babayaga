@@ -173,43 +173,48 @@ def send_ntfy(topic: str, title: str, text: str, tags: str = "dart,chart") -> in
 
 # ---------------------------------------------------------------- run
 def run_once(topic: str, *, min_sweep: float, max_age_min: float, state_path: str,
-             dry_run: bool) -> str:
+             dry_run: bool, lookback: int = 2) -> str:
     bars = fetch_5m()
     if len(bars) < 20:
         return "not enough data"
-    # Last CLOSED bar = the second-to-last (the last is still forming).
-    last_closed = bars[-2]
     now_ts = int(time.time())
-    age_min = (now_ts - (last_closed["ts"] + 300)) / 60.0
-    if age_min > max_age_min:
-        return f"last closed bar is {age_min:.0f}m old (market quiet/closed) — no check"
-
-    levels = key_levels(bars, last_closed["ts"])
-    sig = detect_sweep(last_closed, levels, min_sweep)
-    if not sig:
-        return f"no sweep on the {last_closed['ts']} bar ({len(levels)} levels watched)"
-
-    # De-dupe: don't re-alert the same bar+level.
+    # Scan the last `lookback` CLOSED bars (index -2 is the newest closed; -1 is
+    # still forming), so a slower runner doesn't miss a sweep between checks.
+    closed = bars[:-1]
     sp = Path(state_path)
-    key = f"{sig['bar_ts']}:{sig['level_name']}:{sig['side']}"
     try:
-        seen = json.loads(sp.read_text()).get("last") if sp.exists() else None
+        seen = set(json.loads(sp.read_text()).get("seen", [])) if sp.exists() else set()
     except Exception:
-        seen = None
-    if seen == key:
-        return "already alerted this setup"
+        seen = set()
 
-    title, text = build_message(sig)
-    if dry_run:
-        print(f"[dry-run] {title}\n{text}")
-        status = 0
-    else:
-        status = send_ntfy(topic, title, text)
-    try:
-        sp.write_text(json.dumps({"last": key}))
-    except Exception:
-        pass
-    return f"ALERT {sig['side']} {sig['level_name']} -> ntfy {status}"
+    newest_msg = "no sweep on the recent bars"
+    for bar in closed[-lookback:]:
+        age_min = (now_ts - (bar["ts"] + 300)) / 60.0
+        if age_min > max_age_min:
+            newest_msg = f"last closed bar {age_min:.0f}m old (market quiet/closed)"
+            continue
+        levels = key_levels(bars, bar["ts"])
+        sig = detect_sweep(bar, levels, min_sweep)
+        if not sig:
+            newest_msg = f"no sweep on the {bar['ts']} bar ({len(levels)} levels)"
+            continue
+        key = f"{sig['bar_ts']}:{sig['level_name']}:{sig['side']}"
+        if key in seen:
+            newest_msg = "already alerted this setup"
+            continue
+        title, text = build_message(sig)
+        if dry_run:
+            print(f"[dry-run] {title}\n{text}")
+            status = 0
+        else:
+            status = send_ntfy(topic, title, text)
+        seen.add(key)
+        try:
+            sp.write_text(json.dumps({"seen": sorted(seen)[-50:]}))
+        except Exception:
+            pass
+        newest_msg = f"ALERT {sig['side']} {sig['level_name']} -> ntfy {status}"
+    return newest_msg
 
 
 def self_test() -> int:
@@ -242,6 +247,8 @@ def main() -> int:
                     help="min $ a level must be pierced to count as a sweep")
     ap.add_argument("--max-age", type=float, default=7.0,
                     help="skip if the last closed bar is older than this (minutes)")
+    ap.add_argument("--lookback", type=int, default=2,
+                    help="how many recent closed 5m bars to scan each run")
     ap.add_argument("--state", default="/tmp/gold_sweep_state.json",
                     help="dedupe state file")
     ap.add_argument("--test", action="store_true", help="send one test ping and exit")
@@ -266,7 +273,7 @@ def main() -> int:
     while True:
         try:
             print(run_once(a.topic, min_sweep=a.min_sweep, max_age_min=a.max_age,
-                           state_path=a.state, dry_run=a.dry_run))
+                           state_path=a.state, dry_run=a.dry_run, lookback=a.lookback))
         except Exception as exc:  # noqa: BLE001 - keep the loop alive
             print(f"check failed: {exc}")
         if a.loop <= 0:
