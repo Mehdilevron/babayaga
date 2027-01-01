@@ -1,0 +1,4 @@
+Vendored from https://github.com/bradautomates/claude-video (skills/watch)
+Version: 0.3.2
+Commit: 03ceb42f7fa2c4439aca01752118044baabffb8f
+Unmodified; LICENSE copied from the repository root. To update, replace this folder with the newer skills/watch.
