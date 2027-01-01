@@ -1,0 +1,13 @@
+{
+  "extraKnownMarketplaces": {
+    "earshot": {
+      "source": {
+        "source": "github",
+        "repo": "Leonxlnx/earshot"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "earshot@earshot": true
+  }
+}
